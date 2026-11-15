@@ -1,0 +1,33 @@
+# ---- AURIX / Tasking 构建产物 ----
+Debug/
+Release/
+*.o
+*.d
+*.obj
+*.elf
+*.hex
+*.map
+*.src
+*.abs
+*.out
+*.err
+
+# ---- Eclipse / AURIX Development Studio 工作区 ----
+.metadata/
+*.launch
+*.log
+
+# 注意：.project / .cproject / .settings/ 要纳入版本管理，
+# 否则另一台机器无法直接 import 工程。
+
+# ---- 临时文件（配合「删除临时文件.bat」） ----
+_dsh_tmp/
+*.bak
+*.orig
+*~
+Thumbs.db
+desktop.ini
+
+# ---- IDE / 编辑器 ----
+.vscode/
+.idea/

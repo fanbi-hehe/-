@@ -1,0 +1,7 @@
+* text=auto
+*.bat text eol=crlf
+*.c text eol=lf
+*.h text eol=lf
+*.lsl text eol=lf
+*.a binary
+*.png binary
