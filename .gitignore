@@ -31,3 +31,10 @@ desktop.ini
 # ---- IDE / 编辑器 ----
 .vscode/
 .idea/
+
+# ---- Python（工具脚本） ----
+__pycache__/
+*.pyc
+
+# ---- 注意：docs/调试记录/ 要进版本管理，不要忽略 ----
+# 原始 .zstd 会话存档不入库，见 docs/调试记录/README.md
