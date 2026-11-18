@@ -39,7 +39,7 @@
 code/
 ├── motor_encoder.c/h   执行层：有刷电机 PWM+方向脚、编码器采样、速度换算
 ├── track.c/h           感知层：灰度图 -> 二值化 -> 左右边线 -> 中线 -> 偏差/元素标志
-├── control.c/h         决策层：速度规划 + 方向环 PD + 速度环 PI + 保护 + 校准
+├── control.c/h         决策层：速度规划 + 方向环（纯跟踪）+ 速度环 PI + 保护 + 校准
 └── track_view.c/h      显示层：4 种模式（灰度/二值/扫线/参数）到 IPS200
 
 user/
@@ -53,7 +53,7 @@ user/
 ```
 MT9V03X ──DMA──> mt9v03x_image ──track_process()──> track_dev / 元素标志
                                                         │
-                          control_vision_update() <─────┘   （速度规划 + 方向环）
+                          control_vision_update() <─────┘   （速度规划 + 方向环纯跟踪）
                                     │ base / steer
                                     ▼
                           control_task() @10ms  （速度环 PI）

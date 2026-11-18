@@ -7,10 +7,10 @@
 *   ┌──────────┐   base/steer   ┌──────────┐   duty   ┌────────┐
 *   │ 视觉 track │ ────────────> │ 速度环 PI │ ───────> │ 有刷电机 │
 *   └──────────┘                └──────────┘          └────────┘
-*          ↑                         ↑ 编码器反馈(10ms)      │
+*          ↑                         ↑ 编码器反馈(20ms)      │
 *          └───────── 速度规划 <──────┴──────────────────────┘
 *
-*   方向：steer = KP*dev + KD*(dev - dev_last)，左轮 = base + steer，右轮 = base - steer
+*   方向：纯跟踪 —— 曲率 kappa = 2x/(x^2+Ld^2)，差速 = base*kappa*B/2，左轮 = base+steer，右轮 = base-steer
 *   速度：每个轮子一个增量式 PI，输出直接是占空比（-10000~10000）
 *   规划：|归一化偏差| 越大越慢；窄道/环岛再降一档
 *   软启动：实际基础速度按 CTRL_RAMP 逐步逼近目标
@@ -58,28 +58,20 @@
 // 转向方向: 实测左右打反了就把这里改成 -1（等价于把左右轮对调）
 #define CTRL_STEER_SIGN         (+1)
 
-// 方向环"满量程偏差": dev 达到这么多像素时, 差速 = base 的 GAIN%
-// 用像素而不是归一化百分比 —— 低机位下 nrm 的半宽估计偏小, 会把偏差放大 3~4 倍
-#define CTRL_DEV_FULL_PX        (50)
-#define CTRL_STEER_GAIN_PCT     (20)                    // 方向环 P: dev=CTRL_DEV_FULL_PX 时差速 = base 的 20%（串口 g/h 在线调）
-#define CTRL_STEER_KD_PCT       (10)                    // 方向环 D（可串口 d/f 在线调）
-// 归一化偏差的一阶低通: 越大越平滑(1 = 不滤波)。视觉每帧的 dev 会跳几个像素, 直接进 PD 车会抖
-// 弯道前馈: 用 track_trend(远端相对近端的横向变化) 提前给转向, 不等偏差积累
-#define CTRL_STEER_FF_PCT       (0)                     // 前馈强度: 实测会和 P 项互相抵消, 先关掉(0)，需要时用串口 y 慢慢加
-#define CTRL_FF_TREND_PX        (25)                    // trend 的"满量程"像素数
-#define CTRL_NORM_FILTER_DIV    (4)
-// 转向变化率限制: 每帧最多变化多少差速(计数)。出弯时偏差会突然反向,
-// 不限一下 steer 会一帧内从 +6 跳到 -6, 加上大差速权限车就甩出去了
-// 方向环 I 项: 消除纯 P 留下的稳态偏差（车稳定地偏在一边）。
-// 每帧累加 base×KI×dev/DEV_FULL, 上限 I_MAX(占 base 的百分比), 太大容易过冲。
-#define CTRL_STEER_KI_PCT       (0)
-#define CTRL_STEER_I_MAX_PCT    (10)
-// 大偏差补偿: 偏差超过 BOOST_DEV 时额外加 sign(dev) x base x BOOST_PCT%
-// 作用只是"把大偏差拉回来快一点", 无记忆, 偏差小了立刻消失, 不会有积分饱和问题
-#define CTRL_STEER_BOOST_DEV    (45)
-#define CTRL_STEER_BOOST_PCT    (15)
-#define CTRL_STEER_SLEW         (2)
-#define CTRL_STEER_MAX_PCT      (60)                    // 差速限幅：不超过基础速度的 60%（急弯需要更大权限）
+//-------------------------------------------------------------------------------------------------------------------
+// 方向环: 纯跟踪(Pure Pursuit) + 差速运动学
+//   前视点(赛道中线在 TRACK_LOOKAHEAD_ROW 行处)相对车体的横向偏移 x, 纵向距离 Ld:
+//     曲率  kappa = 2*x / (x^2 + Ld^2)
+//     差速  diff  = base * kappa * B / 2 = base * dev * PP_TRACK_PX / (dev^2 + PP_LOOKAHEAD_PX^2)
+//   两个常量都用"像素当量"表达(px->m 的比例在分子分母里相消), 所以不需要标定相机
+//   峰值差速 = PP_TRACK_PX / (2 * PP_LOOKAHEAD_PX); dev 超过前视距离后差速反而回落, 天然不发散
+//-------------------------------------------------------------------------------------------------------------------
+#define PP_LOOKAHEAD_PX         (120)                   // 前视距离(px当量): 大=平滑, 小=激进（串口 g/h 每次 ±10）
+#define PP_TRACK_PX             (45)                    // 轮距(px当量): 大=转向强（串口 d/f 每次 ±2）
+
+#define CTRL_DEV_FILTER_DIV     (2)                     // 偏差一阶低通: 1=不滤波, 越大越平滑也越滞后
+#define CTRL_STEER_SLEW         (2)                     // 转向变化率限制(计数/帧, 0=不限)（串口 a/q）
+#define CTRL_STEER_MAX_PCT      (30)                    // 差速硬上限(%): 纯保护, 纯跟踪峰值约 19% 到不了
 
 #define CTRL_BASE_DEFAULT       (15)                    // 默认目标速度（计数/20ms）: 15 ≈ 0.30 m/s（实测这个速度不摆）
 #define CTRL_BASE_MIN           (10)                    // 规划后的最低速度（计数/20ms）
@@ -123,19 +115,15 @@ void  control_stop        (void);                       // 停车（待机）
 void  control_clear_fault (void);                       // 清故障
 void  control_toggle_steer_sign(void);                  // 运行时翻转转向方向（串口 'u'）
 int8  control_get_steer_sign(void);                     // 当前转向符号 +1/-1
-void  control_set_gain    (int16 pct);                  // 在线改方向环增益(%)
-int16 control_get_gain    (void);
-void  control_set_kd      (int16 pct);                  // 在线改方向环 D(%)
-void  control_set_ff      (int16 pct);                  // 在线改弯道前馈(%)
-void  control_set_ki      (int16 pct);                  // 在线改方向环 I
-int16 control_get_ki      (void);
+void  control_set_lookahead(int16 px);                  // 在线改纯跟踪前视距离(px当量)（串口 g/h）
+int16 control_get_lookahead(void);
+void  control_set_track_px (int16 px);                  // 在线改轮距(px当量)（串口 d/f）
+int16 control_get_track_px (void);
 void  control_set_slew    (int16 val);                  // 在线改转向变化率(计数/帧)
 int16 control_get_slew    (void);
-int16 control_get_ff      (void);
-int16 control_get_kd      (void);
 void  control_calibrate   (void);                       // 编码器方向自动校准（车必须架空！约 0.6s）
 
-void  control_set_base_cmd(int16 base);                 // 设置目标速度（计数/10ms，0~400）
+void  control_set_base_cmd(int16 base);                 // 设置目标速度（计数/20ms，0~400）
 int16 control_get_base_cmd(void);
 
 uint8 control_get_state   (void);

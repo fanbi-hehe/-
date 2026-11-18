@@ -214,23 +214,23 @@ int core0_main(void)
             }
             else if((ch == 'g') || (ch == 'G'))
             {
-                control_set_gain((int16)(control_get_gain() + 10));
-                printf("gain=%d\r\n", (int)control_get_gain());
+                control_set_lookahead((int16)(control_get_lookahead() + 10));
+                printf("ld=%d\r\n", (int)control_get_lookahead());
             }
             else if((ch == 'h') || (ch == 'H'))
             {
-                control_set_gain((int16)(control_get_gain() - 10));
-                printf("gain=%d\r\n", (int)control_get_gain());
+                control_set_lookahead((int16)(control_get_lookahead() - 10));
+                printf("ld=%d\r\n", (int)control_get_lookahead());
             }
-            else if((ch == 'n') || (ch == 'N'))
+            else if((ch == 'd') || (ch == 'D'))
             {
-                control_set_ki((int16)(control_get_ki() + 1));
-                printf("ki=%d\r\n", (int)control_get_ki());
+                control_set_track_px((int16)(control_get_track_px() + 2));
+                printf("trk=%d\r\n", (int)control_get_track_px());
             }
-            else if((ch == 't') || (ch == 'T'))
+            else if((ch == 'f') || (ch == 'F'))
             {
-                control_set_ki((int16)(control_get_ki() - 1));
-                printf("ki=%d\r\n", (int)control_get_ki());
+                control_set_track_px((int16)(control_get_track_px() - 2));
+                printf("trk=%d\r\n", (int)control_get_track_px());
             }
             else if((ch == 'a') || (ch == 'A'))
             {
@@ -242,30 +242,10 @@ int core0_main(void)
                 control_set_slew((int16)(control_get_slew() - 1));
                 printf("slew=%d\r\n", (int)control_get_slew());
             }
-            else if((ch == 'y') || (ch == 'Y'))
-            {
-                control_set_ff((int16)(control_get_ff() + 5));
-                printf("ff=%d\r\n", (int)control_get_ff());
-            }
-            else if((ch == 'z') || (ch == 'Z'))
-            {
-                control_set_ff((int16)(control_get_ff() - 5));
-                printf("ff=%d\r\n", (int)control_get_ff());
-            }
-            else if((ch == 'd') || (ch == 'D'))
-            {
-                control_set_kd((int16)(control_get_kd() + 5));
-                printf("kd=%d\r\n", (int)control_get_kd());
-            }
-            else if((ch == 'f') || (ch == 'F'))
-            {
-                control_set_kd((int16)(control_get_kd() - 5));
-                printf("kd=%d\r\n", (int)control_get_kd());
-            }
             else if((ch == 'e') || (ch == 'E'))
             {
-                printf("gain=%d kd=%d ff=%d slew=%d sign=%d limit=%d\r\n",
-                       (int)control_get_gain(), (int)control_get_kd(), (int)control_get_ff(), (int)control_get_slew(),
+                printf("ld=%d trk=%d slew=%d sign=%d limit=%d\r\n",
+                       (int)control_get_lookahead(), (int)control_get_track_px(), (int)control_get_slew(),
                        (int)control_get_steer_sign(), (int)CTRL_SPEED_LIMIT);
             }
             else if((ch == 'i') || (ch == 'I'))
@@ -355,7 +335,7 @@ int core0_main(void)
             }
             else if((ch == 'p') || (ch == 'P'))
             {
-                printf("st=%u base=%d/%d steer=%d spd=%d/%d duty=%d/%d dir=%d/%d\r\n",
+                printf("st=%u base=%d/%d steer=%d spd=%d/%d duty=%d/%d dir=%d/%d sign=%d\r\n",
                        (unsigned)control_get_state(),
                        (int)control_get_base_cmd(), (int)control_get_base_out(), (int)control_get_steer(),
                        (int)control_get_speed_l(), (int)control_get_speed_r(),

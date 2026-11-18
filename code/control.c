@@ -28,7 +28,6 @@ static int16  ctrl_speed_r   = 0;
 static int16  ctrl_duty_l    = 0;
 static int16  ctrl_duty_r    = 0;
 static int16  ctrl_steer_prev = 0;                      // ÉÏÒ»Ö¡µÄ×ªÏòÊä³ö(±ä»¯ÂÊÏŞÖÆÓÃ)
-static int16  ctrl_last_dev_f = 0;                      // ÉÏÒ»Ö¡ÂË²¨ºóµÄÆ«²î(ÏñËØ)
 static int16  ctrl_dev_f     = 0;                       // ÏñËØÆ«²îµÍÍ¨ºóµÄÖµ
 static uint16 ctrl_stall_cnt = 0;                       // ¶Â×ª¼ÆÊ±£¨µ¥Î»£º²ÉÑùÖÜÆÚ£©
 static uint16 ctrl_rev_cnt   = 0;                       // Õı·´À¡¼ÆÊ±£¨µ¥Î»£º²ÉÑùÖÜÆÚ£©
@@ -38,12 +37,9 @@ static uint16 ctrl_run_tick  = 0;                       // ·¢³µºó¼ÆÊ±£¨µ¥Î»£º²ÉÑ
 static int8   ctrl_enc_dir_l = CTRL_LEFT_ENC_DIR;       // ±àÂëÆ÷·ûºÅ, ÓÉĞ£×¼¸ÄĞ´
 static int8   ctrl_enc_dir_r = CTRL_RIGHT_ENC_DIR;
 static int8   ctrl_steer_sign = CTRL_STEER_SIGN;
-static int16  ctrl_gain_pct  = CTRL_STEER_GAIN_PCT;      // ·½Ïò»· P, ¿É´®¿Ú g/h µ÷
-static int16  ctrl_kd_pct    = CTRL_STEER_KD_PCT;        // ·½Ïò»· D, ¿É´®¿Ú d/f µ÷
-static int16  ctrl_ff_pct    = CTRL_STEER_FF_PCT;        // ÍäµÀÇ°À¡, ¿É´®¿Ú y/z µ÷
-static int16  ctrl_slew      = CTRL_STEER_SLEW;          // ×ªÏò±ä»¯ÂÊÏŞÖÆ
-static int32  ctrl_steer_i   = 0;                        // ·½Ïò»·»ı·Ö(µ¥Î» 0.01 ¼ÆÊı)
-static int16  ctrl_ki_pct    = CTRL_STEER_KI_PCT;        // ·½Ïò»· I ÏµÊı, ¿É´®¿Ú n/t µ÷           // ×ªÏò·ûºÅ, ´®¿Ú 'u' ¿ÉÔËĞĞÊ±·­×ª
+static int16  ctrl_ld_px     = PP_LOOKAHEAD_PX;         // ´¿¸ú×ÙÇ°ÊÓ¾àÀë(pxµ±Á¿), ´®¿Ú g/h µ÷
+static int16  ctrl_trk_px    = PP_TRACK_PX;             // ÂÖ¾à(pxµ±Á¿), ´®¿Ú d/f µ÷
+static int16  ctrl_slew      = CTRL_STEER_SLEW;         // ×ªÏò±ä»¯ÂÊÏŞÖÆ
 
 static uint16 ctrl_cal_tick  = 0;                       // Ğ£×¼¼ÆÊ±
 static uint8  ctrl_cal_phase = 0;                       // Ğ£×¼½×¶Î
@@ -124,7 +120,6 @@ void control_init (void)
     ctrl_speed_r   = 0;
     ctrl_duty_l    = 0;
     ctrl_duty_r    = 0;
-    ctrl_last_dev_f = 0;
     ctrl_dev_f     = 0;
     ctrl_stall_cnt = 0;
     ctrl_rev_cnt   = 0;
@@ -308,13 +303,15 @@ void control_task (void)
 //-------------------------------------------------------------------------------------------------------------------
 // º¯Êı¼ò½é     ÊÓ¾õ -> ¿ØÖÆ£¨Ö÷Ñ­»·Ã¿Ö¡µ÷ÓÃ£©
 // ±¸×¢ĞÅÏ¢     1. ¶ªÏß£ºÄ¿±êËÙ¶È 0£¨±£»¤£¬²»Ô­µØ´ò×ª£©
-//              2. ËÙ¶È¹æ»®£º|¹éÒ»»¯Æ«²î| Ô½´óÔ½Âı£»Õ­µÀ/»·µºÔÙ½µÒ»µµ
+//              2. ËÙ¶È¹æ»®£º|¹éÒ»»¯Æ«²î| Ô½´óÔ½Âı£»Õ­µÀ/»·µºÔÙ½µÒ»µµ£¨Ö»Ó°Ïì¿ìÂı£¬²»Ó°Ïì·½Ïò£©
 //              3. Ê®×Ö£ºÇ¿ÖÆÖ±ĞĞ£¨¹æÔòÒªÇóÊ®×Ö±ØĞëÑØÔ­·½ÏòÖ±ĞĞ£©
-//              4. ·½Ïò»·£º**ÓÃÏñËØÆ«²î**£¬²»ÓÃ¹éÒ»»¯Æ«²î
-//                 ¡ª¡ª µÍ»úÎ»Ê±½ü´¦¼¸ĞĞ×óÓÒ¶¼Ìù±ß£¬ÄÜ²âµ½¿í¶ÈµÄÖ»Ê£Ô¶´¦ºÜÕ­µÄĞĞ£¬
-//                    °ë¿í¹À³É 15~20 px£¬nrm = dev/°ë¿í »á±»·Å´óÈıËÄ±¶, Ò»µãÆ«²î¾Í´ò³ÉÂú¶æ,
-//                    Ö±µÀÒ²»áÕğµ´¡£ÏñËØÆ«²îµÄÎïÀíº¬ÒåÈ·¶¨, ²»»áÕâÑù·Å´ó¡£
-//              5. Ìù±ßÕÏ°­£ºÍù¿ÕµÄÒ»²àÈÃĞĞ£»²îËÙÏŞ·ù + ±ä»¯ÂÊÏŞÖÆ
+//              4. ·½Ïò»·£º´¿¸ú×Ù(Pure Pursuit)
+//                   ÇúÂÊ kappa = 2x/(x^2+Ld^2)£¬x = Ç°ÊÓµãºáÏòÆ«ÒÆ£¬Ld = Ç°ÊÓ¾àÀë
+//                   ²îËÙ diff = base * kappa * B / 2
+//                 px->m µÄ±ÈÀıÔÚ·Ö×Ó·ÖÄ¸ÏàÏû£¬ËùÒÔ PP_LOOKAHEAD_PX / PP_TRACK_PX Ö±½ÓÓÃÏñËØµ±Á¿£»
+//                 ·åÖµ²îËÙ = PP_TRACK_PX/(2*PP_LOOKAHEAD_PX)£¬dev ³¬¹ıÇ°ÊÓ¾àÀëºó×Ô¶¯»ØÂä£¬
+//                 ²»»á³öÏÖ"Ô½Æ«Ô½ÃÍ"µÄÈÆÈ¦£¨ÕâÕıÊÇÖ®Ç°ÅÄÄÔ´ü¸ø 60% ²îËÙÉÏÏŞµÄ²¡¸ù£©¡£
+//              5. Ìù±ßÕÏ°­£ºÍù¿ÕµÄÒ»²àÈÃĞĞ£»²îËÙÓ²ÏŞ·ù + ±ä»¯ÂÊÏŞÖÆ
 //-------------------------------------------------------------------------------------------------------------------
 void control_vision_update (void)
 {
@@ -324,27 +321,25 @@ void control_vision_update (void)
     int16 steer;
     int16 limit;
     int32 scale;
+    int32 num;
+    int32 den;
 
     if(CTRL_RUN != ctrl_state)
     {
-        ctrl_base      = 0;
-        ctrl_steer     = 0;
-        ctrl_dev_f     = 0;
-        ctrl_last_dev_f = 0;
+        ctrl_base       = 0;
+        ctrl_steer      = 0;
+        ctrl_dev_f      = 0;
         ctrl_steer_prev = 0;
-        ctrl_steer_i    = 0;
         return;
     }
 
     // ---- ¶ªÏß±£»¤ ----
     if(track_lost_flag)
     {
-        ctrl_base      = 0;
-        ctrl_steer     = 0;
-        ctrl_dev_f     = 0;
-        ctrl_last_dev_f = 0;
+        ctrl_base       = 0;
+        ctrl_steer      = 0;
+        ctrl_dev_f      = 0;
         ctrl_steer_prev = 0;
-        ctrl_steer_i    = 0;
         return;
     }
 
@@ -358,15 +353,13 @@ void control_vision_update (void)
     if(track_narrow_flag)          { scale = scale * CTRL_NARROW_PCT / 100; }
     if(track_island_flag)          { scale = scale * CTRL_ISLAND_PCT / 100; }
 
-    // base_cmd == 0 means full stop, do not apply CTRL_BASE_MIN
+    // base_cmd == 0 ±íÊ¾È«Í£, ²»Òª±» CTRL_BASE_MIN Ì§ÆğÀ´
     if(0 == ctrl_base_cmd)
     {
         ctrl_base       = 0;
         ctrl_steer      = 0;
         ctrl_dev_f      = 0;
-        ctrl_last_dev_f = 0;
         ctrl_steer_prev = 0;
-        ctrl_steer_i    = 0;
         return;
     }
 
@@ -380,42 +373,20 @@ void control_vision_update (void)
         ctrl_base       = base;
         ctrl_steer      = 0;
         ctrl_dev_f      = 0;
-        ctrl_last_dev_f = 0;
         ctrl_steer_prev = 0;
-        ctrl_steer_i    = 0;
         return;
     }
 
     // ---- Æ«²îµÍÍ¨ ----
-    ctrl_dev_f = (int16)((ctrl_dev_f * (CTRL_NORM_FILTER_DIV - 1) + dev) / CTRL_NORM_FILTER_DIV);
+    ctrl_dev_f = (int16)((ctrl_dev_f * (CTRL_DEV_FILTER_DIV - 1) + dev) / CTRL_DEV_FILTER_DIV);
 
-    // ---- ·½Ïò»· PD£º²îËÙ = base ¡Á ÔöÒæ% ¡Á dev / DEV_FULL_PX ----
-    //   dev = CTRL_DEV_FULL_PX ÏñËØÊ±, ²îËÙ = base ¡Á CTRL_STEER_GAIN_PCT%
-    steer = (int16)((int32)base * (int32)ctrl_gain_pct * (int32)ctrl_dev_f
-                    / (100 * CTRL_DEV_FULL_PX));
-    steer = (int16)(steer + (int32)base * (int32)ctrl_kd_pct * (int32)(ctrl_dev_f - ctrl_last_dev_f)
-                            / (100 * CTRL_DEV_FULL_PX));
-    ctrl_last_dev_f = ctrl_dev_f;
-
-    // ---- ·½Ïò»· I: Ïû³ıÎÈÌ¬Æ«²î£¨³µÎÈ¶¨µØÆ«ÔÚÒ»±ß£©----
-    //   µ¥Î» 0.001 ¼ÆÊı: ÂúÆ«²îÊ±Ã¿Ö¡¼Ó base*KI/DEV_FULL/1000 ¡Ö 0.012 ¼ÆÊı,
-    //   Ô¼ 2.5 Ãë²ÅÔÜ³ö 1 ¸ö¼ÆÊı, ²»»áÏñÖ®Ç°ÄÇÑù 0.7 Ãë¾Í´òÂúÏŞ·ù
-    ctrl_steer_i += (int32)base * (int32)ctrl_ki_pct * (int32)ctrl_dev_f / (int32)CTRL_DEV_FULL_PX;
-    {
-        int32 i_max = (int32)base * CTRL_STEER_I_MAX_PCT * 10;  // 0.001 ¼ÆÊıµ¥Î»
-        if(ctrl_steer_i >  i_max) { ctrl_steer_i =  i_max; }
-        if(ctrl_steer_i < -i_max) { ctrl_steer_i = -i_max; }
-    }
-    steer = (int16)(steer + ctrl_steer_i / 1000);
-
-    // ---- ´óÆ«²î²¹³¥: ÀëÖĞÏßÌ«Ô¶Ê±¶à¸øÒ»µã, ¼Ó¿ìÊÕ»Ø; Æ«²îÒ»Ğ¡¾Í×Ô¶¯ÏûÊ§ ----
-    if(ctrl_dev_f >  CTRL_STEER_BOOST_DEV) { steer = (int16)(steer + base * CTRL_STEER_BOOST_PCT / 100); }
-    if(ctrl_dev_f < -CTRL_STEER_BOOST_DEV) { steer = (int16)(steer - base * CTRL_STEER_BOOST_PCT / 100); }
-
-    // ---- ÍäµÀÇ°À¡: Ô¶¶ËÏà¶Ô½ü¶ËµÄºáÏò±ä»¯ -> ÌáÇ°¸øÒ»µã×ªÏò ----
-    //   trend < 0 ±íÊ¾Ç°·½ÈüµÀÍù×ó¹Õ, ÓÚÊÇÌáÇ°Íù×ó´ò
-    steer = (int16)(steer + (int32)base * (int32)ctrl_ff_pct * (int32)track_trend
-                             / (100 * CTRL_FF_TREND_PX));
+    // ---- ´¿¸ú×Ù: diff = base * dev * PP_TRACK_PX / (dev^2 + PP_LOOKAHEAD_PX^2) ----
+    //   dev = PP_LOOKAHEAD_PX Ê±²îËÙ×î´ó = base * PP_TRACK_PX/(2*PP_LOOKAHEAD_PX)
+    //   dev ÔÙ´óÊ±²îËÙ·´¶ø»ØÂä ¡ú ¼¸ºÎÉÏ×ÔÏŞ, ²»»áÈÆÈ¦
+    num = (int32)base * (int32)ctrl_dev_f * (int32)ctrl_trk_px;
+    den = (int32)ctrl_dev_f * (int32)ctrl_dev_f + (int32)ctrl_ld_px * (int32)ctrl_ld_px;
+    if(num >= 0) { steer = (int16)( ( num + den / 2) / den); }        // ¶Ô³ÆËÄÉáÎåÈë: Õı°ëÖá
+    else         { steer = (int16)(-( -num + den / 2) / den); }       // ¶Ô³ÆËÄÉáÎåÈë: ¸º°ëÖá£¨ÏûµôĞ¡Æ«²îËÀÇø£©
 
     // ---- Ìù±ßÕÏ°­£ºÕÏ°­ÔÚ×ó¾ÍÍùÓÒÈÃ£¬ÔÚÓÒ¾ÍÍù×óÈÃ£¨ÈÃĞĞÁ¿ = base µÄ 1/4£©----
     if(track_narrow_flag && (0 != track_obstacle_side))
@@ -426,12 +397,12 @@ void control_vision_update (void)
     // ---- ×ªÏò·½Ïò£¨CTRL_STEER_SIGN = -1 Ê±ÕûÌå·´Ïò£©----
     steer = (int16)(steer * ctrl_steer_sign);
 
-    // ---- ²îËÙÏŞ·ù ----
+    // ---- ²îËÙÓ²ÏŞ·ù£¨´¿±£»¤, Õı³£¹¤¿ö´¿¸ú×Ùµ½²»ÁË£©----
     limit = (int16)(base * CTRL_STEER_MAX_PCT / 100);
     if(steer >  limit) { steer =  limit; }
     if(steer < -limit) { steer = -limit; }
 
-    // ---- ×ªÏò±ä»¯ÂÊÏŞÖÆ: ³öÍäÊ±Æ«²î»áÍ»È»·´Ïò, ²»ÈÃ steer Ò»Ö¡ÄÚ·­Ïò ----
+    // ---- ×ªÏò±ä»¯ÂÊÏŞÖÆ: ÊÓ¾õÅ¼·¢Ìø±äÊ±²»ÈÃ²îËÙÒ»Ö¡ÄÚ·­Ïò ----
     if(0 < ctrl_slew)
     {
         int16 d = (int16)(steer - ctrl_steer_prev);
@@ -450,8 +421,8 @@ void control_vision_update (void)
 void control_start (void)
 {
     ctrl_pid_reset();
-    ctrl_last_dev_f = 0;
     ctrl_dev_f     = 0;
+    ctrl_steer_prev = 0;
     ctrl_stall_cnt = 0;
     ctrl_rev_cnt   = 0;
     ctrl_run_tick  = 0;
@@ -508,7 +479,7 @@ void control_calibrate (void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// º¯Êı¼ò½é     ÉèÖÃÄ¿±êËÙ¶È£¨±àÂëÆ÷¼ÆÊı / 10ms£©
+// º¯Êı¼ò½é     ÉèÖÃÄ¿±êËÙ¶È£¨±àÂëÆ÷¼ÆÊı / 20ms£©
 // ±¸×¢ĞÅÏ¢     ¿ÉÒÔÔÚÔËĞĞÖĞËæÊ±¸Ä£¬ÈíÆô¶¯»áÈÃËÙ¶ÈÆ½»¬¹ı¶É
 //-------------------------------------------------------------------------------------------------------------------
 void control_set_base_cmd (int16 base)
@@ -580,37 +551,30 @@ int8 control_get_steer_sign (void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// º¯Êı¼ò½é     ÔÚÏßµ÷·½Ïò»·ÔöÒæ£¨´®¿Ú g/h µ÷ÓÃ£¬²»ÓÃÖØĞÂ±àÒë£©
+// º¯Êı¼ò½é     ÔÚÏßµ÷´¿¸ú×ÙÇ°ÊÓ¾àÀë£¨´®¿Ú g/h µ÷ÓÃ£¬²»ÓÃÖØĞÂ±àÒë£©
+// ±¸×¢ĞÅÏ¢     Ô½´óÔ½Æ½»¬¡¢Ô½Ğ¡Ô½¼¤½ø£»µ¥Î»ÊÇ"ÏñËØµ±Á¿", ¼û control.h µÄÍÆµ¼ËµÃ÷
 //-------------------------------------------------------------------------------------------------------------------
-void control_set_gain (int16 pct)
+void control_set_lookahead (int16 px)
 {
-    if(pct < 0)   { pct = 0; }
-    if(pct > 300) { pct = 300; }
-    ctrl_gain_pct = pct;
+    if(px < 40)  { px = 40; }
+    if(px > 400) { px = 400; }
+    ctrl_ld_px = px;
 }
 
-int16 control_get_gain (void) { return ctrl_gain_pct; }
-
-void control_set_kd (int16 pct)
-{
-    if(pct < 0)   { pct = 0; }
-    if(pct > 100) { pct = 100; }
-    ctrl_kd_pct = pct;
-}
-
-int16 control_get_kd (void) { return ctrl_kd_pct; }
+int16 control_get_lookahead (void) { return ctrl_ld_px; }
 
 //-------------------------------------------------------------------------------------------------------------------
-// º¯Êı¼ò½é     ÔÚÏßµ÷ÍäµÀÇ°À¡£¨´®¿Ú y/z µ÷ÓÃ£©
+// º¯Êı¼ò½é     ÔÚÏßµ÷ÂÖ¾à£¨´®¿Ú d/f µ÷ÓÃ£©
+// ±¸×¢ĞÅÏ¢     µ¥Î»ÊÇ"ÏñËØµ±Á¿"; Ô½´ó×ªÏòÔ½Ç¿, ·åÖµ²îËÙ = trk / (2*ld)
 //-------------------------------------------------------------------------------------------------------------------
-void control_set_ff (int16 pct)
+void control_set_track_px (int16 px)
 {
-    if(pct < 0)   { pct = 0; }
-    if(pct > 100) { pct = 100; }
-    ctrl_ff_pct = pct;
+    if(px < 10)  { px = 10; }
+    if(px > 200) { px = 200; }
+    ctrl_trk_px = px;
 }
 
-int16 control_get_ff (void) { return ctrl_ff_pct; }
+int16 control_get_track_px (void) { return ctrl_trk_px; }
 
 //-------------------------------------------------------------------------------------------------------------------
 // º¯Êı¼ò½é     ÔÚÏßµ÷×ªÏò±ä»¯ÂÊ£¨Ã¿Ö¡×î¶à±ä»¯¶àÉÙ²îËÙ¼ÆÊı, 0 = ²»ÏŞÖÆ£©
@@ -622,16 +586,4 @@ void control_set_slew (int16 val)
     ctrl_slew = val;
 }
 
-int16 control_get_slew (void) { return ctrl_slew; }
-
-//-------------------------------------------------------------------------------------------------------------------
-// º¯Êı¼ò½é     ÔÚÏßµ÷·½Ïò»· I ÏµÊı£¨´®¿Ú n/t µ÷ÓÃ£©
-//-------------------------------------------------------------------------------------------------------------------
-void control_set_ki (int16 pct)
-{
-    if(pct < 0)  { pct = 0; }
-    if(pct > 20) { pct = 20; }
-    ctrl_ki_pct = pct;
-}
-
-int16 control_get_ki (void) { return ctrl_ki_pct; }
+int16 control_get_slew (void) { return ctrl_slew; }
