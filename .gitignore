@@ -1,0 +1,21 @@
+# TASKING / AURIX Development Studio 构建产物（Debug 目录约 66 MB，必须排除）
+Debug/
+Release/
+*.o
+*.obj
+*.elf
+*.hex
+*.map
+*.mdf
+*.opt
+*.src
+*.lst
+*.abs
+
+# 注意：不要忽略 *.a —— libraries/zf_device/zf_device_config.a 是链接必需的预编译库
+
+# 系统 / 编辑器临时文件
+Thumbs.db
+desktop.ini
+*.bak
+*.tmp

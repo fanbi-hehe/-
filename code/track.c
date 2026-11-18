@@ -1,0 +1,749 @@
+/*********************************************************************************************************************
+* 文件名称          track
+* 功能说明          摄像头赛道识别（灰度图 -> 二值化 -> 左右边线 -> 中线 -> 偏差 / 元素标志）
+* 算法说明          见 track.h 头部注释与 视觉处理与赛道识别说明.md
+********************************************************************************************************************/
+
+#include "code/track.h"
+
+//====================================================处理结果========================================================
+uint8 track_threshold          = 0;
+uint8 track_bin_pct[5]         = {0, 0, 0, 0, 0};
+uint8 track_thr_manual         = TRACK_THR_MANUAL;
+uint8 track_left   [TRACK_H];
+uint8 track_right  [TRACK_H];
+uint8 track_mid    [TRACK_H];
+uint8 track_mid_fixed[TRACK_H];
+uint8 track_half_width[TRACK_H];
+uint8 track_edge_valid[TRACK_H];
+uint8 track_mid_uniform[TRACK_UNIFORM_NUM];
+int16 track_dev                = 0;
+int16 track_dev_norm           = 0;
+int16 track_trend              = 0;
+uint8 track_lost_flag          = 0;
+uint8 track_cross_flag         = 0;
+uint8 track_island_flag        = 0;
+uint8 track_narrow_flag        = 0;
+uint8 track_overexposed        = 0;
+int8  track_obstacle_side       = 0;
+uint8 track_mean               = 0;
+uint8 track_dark_pct           = 0;
+uint8 track_lookahead_row      = TRACK_LOOKAHEAD_ROW;
+
+//====================================================内部缓存========================================================
+static uint16 track_hist[256];
+static uint8  track_run_st[TRACK_MAX_RUNS];
+static uint8  track_run_en[TRACK_MAX_RUNS];
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     大津法（Otsu）自动阈值
+// 返回参数     void
+// 备注信息     只统计 ROI 内的灰度直方图, 结果限幅在 [50, 200], 防止全白/全黑时阈值跑到极端;
+//              顺带算出 ROI 平均灰度与暗像素占比, 用于过曝判断
+//-------------------------------------------------------------------------------------------------------------------
+static void track_otsu (void)
+{
+    uint16 x, y, t;
+    uint32 total = 0;
+    uint32 dark  = 0;
+    float  sum = 0.0f, sum_b = 0.0f, w_b = 0.0f, w_f = 0.0f;
+    float  m_b, m_f, between, best = -1.0f;
+    uint8  best_thr = 100;
+    const uint8 *img = (const uint8 *)mt9v03x_image;
+
+    for(t = 0; t < 256; t ++)
+    {
+        track_hist[t] = 0;
+    }
+    for(y = TRACK_ROI_TOP; y < TRACK_H; y ++)
+    {
+        for(x = 0; x < TRACK_W; x ++)
+        {
+            track_hist[img[y * TRACK_W + x]] ++;
+        }
+    }
+    for(t = 0; t < 256; t ++)
+    {
+        total += track_hist[t];
+        sum   += (float)t * (float)track_hist[t];
+        if(t < TRACK_DARK_LEVEL)
+        {
+            dark += track_hist[t];
+        }
+    }
+
+    if(total > 0)
+    {
+        uint16 t2;
+        uint32 b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0;
+
+        track_mean     = (uint8)((sum / (float)total) + 0.5f);
+        track_dark_pct = (uint8)((dark * 100) / total);
+
+        for(t2 = 0; t2 < 256; t2 ++)
+        {
+            if(t2 < 100)       { b0 += track_hist[t2]; }
+            else if(t2 < 150)  { b1 += track_hist[t2]; }
+            else if(t2 < 190)  { b2 += track_hist[t2]; }
+            else if(t2 < 215)  { b3 += track_hist[t2]; }
+            else               { b4 += track_hist[t2]; }
+        }
+        track_bin_pct[0] = (uint8)((b0 * 100) / total);
+        track_bin_pct[1] = (uint8)((b1 * 100) / total);
+        track_bin_pct[2] = (uint8)((b2 * 100) / total);
+        track_bin_pct[3] = (uint8)((b3 * 100) / total);
+        track_bin_pct[4] = (uint8)((b4 * 100) / total);
+    }
+    else
+    {
+        track_mean     = 0;
+        track_dark_pct = 0;
+    }
+
+    // 遍历 255 个候选分割点, 取"类间方差"最大的那个
+    for(t = 0; t < 256; t ++)
+    {
+        w_b += (float)track_hist[t];
+        if(w_b <= 0.0f)
+        {
+            continue;
+        }
+        w_f = (float)total - w_b;
+        if(w_f <= 0.0f)
+        {
+            break;
+        }
+        sum_b  += (float)t * (float)track_hist[t];
+        m_b     = sum_b / w_b;
+        m_f     = (sum - sum_b) / w_f;
+        between = w_b * w_f * (m_b - m_f) * (m_b - m_f);
+        if(between > best)
+        {
+            best     = between;
+            best_thr = (uint8)t;
+        }
+    }
+
+    if(best_thr < TRACK_THR_MIN) { best_thr = TRACK_THR_MIN; }
+    if(best_thr > TRACK_THR_MAX) { best_thr = TRACK_THR_MAX; }
+    track_threshold = best_thr;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     把一行切成若干"白段"
+// 参数说明     row             行首地址
+// 参数说明     thr             二值化阈值
+// 返回参数     uint8           白段数量
+// 备注信息     结果放在 track_run_st[] / track_run_en[], 最多 TRACK_MAX_RUNS 段
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_row_runs (const uint8 *row, uint8 thr)
+{
+    uint8 x = 0;
+    uint8 n = 0;
+
+    while(x < TRACK_W)
+    {
+        while((x < TRACK_W) && (row[x] < thr))      { x ++; }
+        if(x >= TRACK_W)                            { break; }
+        track_run_st[n] = x;
+        while((x < TRACK_W) && (row[x] >= thr))     { x ++; }
+        track_run_en[n] = x - 1;
+        n ++;
+        if(n >= TRACK_MAX_RUNS)                     { break; }
+    }
+    return n;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     由近及远逐行跟踪左右边线
+// 返回参数     void
+// 备注信息     底行先取"包含图像中心"的白段, 之后每行取与上一行重叠最多的白段;
+//              重叠太少判为断线, 用最近一段的边线斜率外推, 并把该行标成 valid = 0。
+//              远处的杂物/地板即使被误判成白色, 也会因为"和下一行不连续"被挡在跟踪链外面。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_edges (void)
+{
+    int16  y;
+    uint8  i;
+    uint8  pick = 0;
+    uint8  found = 0;
+    uint8  have_prev = 0;
+    uint8  prev_l = 0;
+    uint8  prev_r = TRACK_W - 1;
+    int16  prev_mid = TRACK_W / 2;
+    int16  last_y = 0;
+    int16  slope_l = 0;
+    int16  slope_r = 0;
+    uint8  cross_rows = 0;
+    uint8  thr = track_threshold;
+    const uint8 *img = (const uint8 *)mt9v03x_image;
+
+    for(y = 0; y < TRACK_H; y ++)
+    {
+        track_edge_valid[y]  = 0;
+        track_left[y]        = 0;
+        track_right[y]       = TRACK_W - 1;
+        track_mid[y]         = TRACK_W / 2;
+        track_mid_fixed[y]   = TRACK_W / 2;
+        track_half_width[y]  = TRACK_W / 2;
+    }
+
+    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
+    {
+        const uint8 *row = img + y * TRACK_W;
+        uint8 run_n = track_row_runs(row, thr);
+
+        found = 0;
+        if(run_n > 0)
+        {
+            if(0 == have_prev)
+            {
+                // 底行: 优先取包含图像中心的白段, 没有就取最宽的一段
+                for(i = 0; i < run_n; i ++)
+                {
+                    if((track_run_st[i] <= (TRACK_W / 2)) && (track_run_en[i] >= (TRACK_W / 2)))
+                    {
+                        pick  = i;
+                        found = 1;
+                        break;
+                    }
+                }
+                if(0 == found)
+                {
+                    uint8 widest = 0;
+                    for(i = 0; i < run_n; i ++)
+                    {
+                        if((track_run_en[i] - track_run_st[i]) >= widest)
+                        {
+                            widest = track_run_en[i] - track_run_st[i];
+                            pick   = i;
+                            found  = 1;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                int16 best_ov = -1000;
+
+                // 先看有没有白段"包含上一行的中点"。
+                // 低机位时一整行全是白色, 相邻两块白区的重叠量分不出高下,
+                // 这时只能靠中线的连续性来选; 否则中线会跳到旁边那块白区上,
+                // 屏幕上看到的就是"规划线突然漂移"。
+                for(i = 0; i < run_n; i ++)
+                {
+                    if(((int16)track_run_st[i] <= prev_mid) && ((int16)track_run_en[i] >= prev_mid))
+                    {
+                        pick  = i;
+                        found = 1;
+                        break;
+                    }
+                }
+
+                if(0 == found)
+                {
+                    // 没有包含中点的白段, 再退回"重叠最多"
+                    for(i = 0; i < run_n; i ++)
+                    {
+                        int16 a  = (int16)track_run_st[i];
+                        int16 b  = (int16)track_run_en[i];
+                        int16 ov = ((b < (int16)prev_r) ? b : (int16)prev_r)
+                                 - ((a > (int16)prev_l) ? a : (int16)prev_l);
+                        if(ov > best_ov)
+                        {
+                            best_ov = ov;
+                            pick    = i;
+                        }
+                    }
+                    if(best_ov >= -(int16)TRACK_BREAK_TOL)
+                    {
+                        found = 1;
+                    }
+                }
+            }
+        }
+
+        if(found)
+        {
+            uint8 l = track_run_st[pick];
+            uint8 r = track_run_en[pick];
+
+            if((0 == have_prev) || (last_y <= y))
+            {
+                slope_l = 0;
+                slope_r = 0;
+            }
+            else
+            {
+                // 用"上一有效行到本行"的横向变化量估算每行斜率, 并限幅
+                int16 dy = (int16)(last_y - y);
+                int16 dl = ((int16)l - (int16)prev_l) / dy;
+                int16 dr = ((int16)r - (int16)prev_r) / dy;
+
+                if(dl >  TRACK_SLOPE_LIMIT) { dl =  TRACK_SLOPE_LIMIT; }
+                if(dl < -TRACK_SLOPE_LIMIT) { dl = -TRACK_SLOPE_LIMIT; }
+                if(dr >  TRACK_SLOPE_LIMIT) { dr =  TRACK_SLOPE_LIMIT; }
+                if(dr < -TRACK_SLOPE_LIMIT) { dr = -TRACK_SLOPE_LIMIT; }
+                slope_l = dl;
+                slope_r = dr;
+            }
+
+            prev_l    = l;
+            prev_r    = r;
+            prev_mid  = (int16)(((uint16)l + r) >> 1);
+            last_y    = y;
+            have_prev = 1;
+
+            track_left[y]       = prev_l;
+            track_right[y]      = prev_r;
+            track_mid[y]        = (uint8)(((uint16)prev_l + prev_r) >> 1);
+            track_edge_valid[y] = 1;
+
+            // 十字/宽道: 行宽比下方 20 行明显变宽
+            // 低机位时整幅都是赛道, 行宽一直顶满, 绝对宽度判据会一直误判成十字;
+            // 透视下正常情况下越远越窄, 所以"越远越宽"才是十字的可靠特征
+            if((y > 55) && (y < 105) && ((y + 20) < TRACK_H) && track_edge_valid[y + 20])
+            {
+                int16 cross_w  = (int16)prev_r - (int16)prev_l;
+                int16 cross_wr = (int16)track_right[y + 20] - (int16)track_left[y + 20];
+
+                if((cross_wr > 40) && ((int32)cross_w * 100 > (int32)cross_wr * TRACK_CROSS_RATIO))
+                {
+                    cross_rows ++;
+                }
+            }
+        }
+        else
+        {
+            if(0 == have_prev)
+            {
+                track_left[y]  = 0;
+                track_right[y] = TRACK_W - 1;
+                track_mid[y]   = TRACK_W / 2;
+                continue;
+            }
+
+            // 断线: 按最近一段的斜率外推, 越往上越远
+            {
+                int16 dy = (int16)(last_y - y);
+                int16 l  = (int16)prev_l + slope_l * dy;
+                int16 r  = (int16)prev_r + slope_r * dy;
+
+                if(l < 0)                { l = 0; }
+                if(l > (TRACK_W - 2))    { l = TRACK_W - 2; }
+                if(r < 1)                { r = 1; }
+                if(r > (TRACK_W - 1))    { r = TRACK_W - 1; }
+                if(l >= r)
+                {
+                    l = prev_l;
+                    r = prev_r;
+                }
+                track_left[y]  = (uint8)l;
+                track_right[y] = (uint8)r;
+                track_mid[y]   = (uint8)(((uint16)l + r) >> 1);
+                prev_mid       = track_mid[y];          // 外推行也要接上中线连续性
+            }
+        }
+    }
+
+    track_cross_flag = (cross_rows > TRACK_CROSS_ROWS) ? 1 : 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     环岛入口检测
+// 返回参数     void
+// 备注信息     某一行里出现两段较宽的白区, 中间夹一段暗缝（蓝色岛）, 就是环岛入口的典型形状
+//-------------------------------------------------------------------------------------------------------------------
+static void track_detect_island (void)
+{
+    int16 y;
+    uint8 i;
+    uint8 thr = track_threshold;
+    const uint8 *img = (const uint8 *)mt9v03x_image;
+
+    track_island_flag = 0;
+
+    for(y = TRACK_ROI_TOP; y < 95; y ++)
+    {
+        uint8 run_n = track_row_runs(img + y * TRACK_W, thr);
+
+        if(run_n >= 2)
+        {
+            for(i = 0; (i + 1) < run_n; i ++)
+            {
+                uint8 w1  = track_run_en[i]     - track_run_st[i];
+                uint8 w2  = track_run_en[i + 1] - track_run_st[i + 1];
+                uint8 gap = track_run_st[i + 1] - track_run_en[i];
+
+                // 暗缝必须落在当前中线上: 环岛的"蓝色岛"在赛道中间,
+                // 而画面边上的另一块白区(隔壁赛道/白墙)也会形成"两段白+暗缝", 不加这个条件会误判
+                if((w1 > 18) && (w2 > 18) && (gap > 8) && (gap < 90) &&
+                   (track_run_en[i] < track_mid[y]) && (track_run_st[i + 1] > track_mid[y]))
+                {
+                    track_island_flag = 1;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     单边补线 + 半宽估计（两趟）
+// 返回参数     void
+// 备注信息     第一趟先统计"见过的最大合理宽度" w_est, 第二趟再逐行补线。
+//              不能一边补线一边统计: 由下往上扫时底部几行左右都贴边(宽度被裁),
+//              会先撞上兜底值把 w_est 永久设成画面半宽, 等扫到上面真正的宽度时已经晚了,
+//              结果就是补出来的中线在某一列突然横跳一大截。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_complete (void)
+{
+    int16 y;
+    uint8 w_est = 0;
+
+    // ---- 第一趟: 统计赛道宽度参考 ----
+    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
+    {
+        uint8 l = track_left[y];
+        uint8 r = track_right[y];
+
+        // 贴边的行宽度是被裁掉的, 不能当参考
+        if(track_edge_valid[y] && ((l > 1) || (r < (TRACK_W - 2))))
+        {
+            uint8 w = (uint8)(r - l);
+            if((w >= TRACK_MIN_WIDTH) && (w <= TRACK_MAX_WIDTH) && (w > w_est))
+            {
+                w_est = w;
+            }
+        }
+    }
+    if(0 == w_est)
+    {
+        w_est = TRACK_W / 2;                        // 真的一行完整边线都没有, 才用画面半宽兜底
+    }
+
+    // ---- 第二趟: 逐行补线 ----
+    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
+    {
+        uint8 l = track_left[y];
+        uint8 r = track_right[y];
+
+        track_half_width[y] = (uint8)(w_est >> 1);
+
+        if((l <= 1) && (r < (TRACK_W - 2)))
+        {
+            // 左边线贴边（跑出画面）: 用右边线减半宽
+            int16 m = (int16)r - (int16)track_half_width[y];
+            track_mid_fixed[y] = (uint8)((m < 0) ? 0 : m);
+        }
+        else if((r >= (TRACK_W - 2)) && (l > 0))
+        {
+            // 右边线贴边: 用左边线加半宽
+            int16 m = (int16)l + (int16)track_half_width[y];
+            track_mid_fixed[y] = (uint8)((m > (TRACK_W - 1)) ? (TRACK_W - 1) : m);
+        }
+        else
+        {
+            track_mid_fixed[y] = track_mid[y];
+        }
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     中线均匀化（从底行到 ROI 顶行等间隔取 TRACK_UNIFORM_NUM 个点）
+// 返回参数     void
+// 备注信息     原始中线是逐行的, 远处行挤在一起; 均匀化后送控制/显示更好处理
+//-------------------------------------------------------------------------------------------------------------------
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     三数中值
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_med3 (uint8 a, uint8 b, uint8 c)
+{
+    if(((a <= b) && (b <= c)) || ((c <= b) && (b <= a))) { return b; }
+    if(((b <= a) && (a <= c)) || ((c <= a) && (a <= b))) { return a; }
+    return c;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     中线 3 行中值滤波
+// 备注信息     单个"多峰行"会让中线突然跳几个像素（低机位整行全白时尤其明显）。
+//              中值滤波能去掉孤立跳变，又不会像均值那样把弯道抹平。
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     中线变化率限制（防台阶）
+// 备注信息     相邻两行的中线如果突然跳很多像素, 说明这一行换了算法(比如上一行是"双边正常"、
+//              这一行变成"单边补线")或者跟踪到了另一块白区。限制每行最多变化 TRACK_MID_STEP 像素,
+//              屏幕上就不会出现"横着跳一段"的台阶, 转向也不会跟着抽。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_limit_slew (void)
+{
+    int16 y;
+
+    for(y = TRACK_H - 2; y >= TRACK_ROI_TOP; y --)
+    {
+        int16 cur  = (int16)track_mid_fixed[y];
+        int16 below = (int16)track_mid_fixed[y + 1];
+        int16 delta = (int16)(cur - below);
+
+        if(delta > TRACK_MID_STEP)
+        {
+            cur = (int16)(below + TRACK_MID_STEP);
+        }
+        else if(delta < -TRACK_MID_STEP)
+        {
+            cur = (int16)(below - TRACK_MID_STEP);
+        }
+
+        if(cur < 0)               { cur = 0; }
+        if(cur > (TRACK_W - 1))   { cur = TRACK_W - 1; }
+
+        track_mid_fixed[y] = (uint8)cur;
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+static void track_smooth_mid (void)
+{
+    static uint8 mid_buf[TRACK_H];
+    int16 y;
+
+    for(y = 0; y < TRACK_H; y ++)
+    {
+        mid_buf[y] = track_mid_fixed[y];
+    }
+    for(y = TRACK_ROI_TOP + 1; y < (TRACK_H - 1); y ++)
+    {
+        track_mid_fixed[y] = track_med3(mid_buf[y - 1], mid_buf[y], mid_buf[y + 1]);
+    }
+}
+
+static void track_resample (void)
+{
+    uint8 i;
+
+    for(i = 0; i < TRACK_UNIFORM_NUM; i ++)
+    {
+        int16 y = (TRACK_H - 1)
+                - (int16)((int32)i * (TRACK_H - 1 - TRACK_ROI_TOP) / (TRACK_UNIFORM_NUM - 1));
+
+        if(y < TRACK_ROI_TOP) { y = TRACK_ROI_TOP; }
+        if(y > TRACK_H - 1)   { y = TRACK_H - 1; }
+
+        track_mid_uniform[i] = track_mid_fixed[y];
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     丢线判断
+// 返回参数     void
+// 备注信息     前瞻行附近有效行太少就认为丢了赛道, 控制层应该减速/停车
+//-------------------------------------------------------------------------------------------------------------------
+static void track_count_lost (void)
+{
+    int16 y;
+    uint8 valid_rows = 0;
+
+    for(y = TRACK_LOOKAHEAD_MIN; y < TRACK_H; y ++)
+    {
+        if(track_edge_valid[y])
+        {
+            valid_rows ++;
+        }
+    }
+    track_lost_flag = (valid_rows < TRACK_LOST_ROWS) ? 1 : 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     窄道 / 贴边障碍判断
+// 返回参数     void
+// 备注信息     比较同一列上相隔 15 行的行宽: 障碍物贴在赛道边上时, 上方的行宽会明显变窄。
+//              透视会让远处的行变窄, 所以不能只看绝对宽度, 要看"相对下方参考行"的比例。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_detect_narrow (void)
+{
+    int16 y;
+    uint8 narrow_rows = 0;
+    uint8 left_rows   = 0;                      // 行宽变窄且是左边往右压
+    uint8 right_rows  = 0;                      // 行宽变窄且是右边往左压
+
+    track_narrow_flag   = 0;
+    track_obstacle_side = 0;
+
+    for(y = 60; y < (TRACK_H - 15); y ++)
+    {
+        if(track_edge_valid[y] && track_edge_valid[y + 15])
+        {
+            int16 w0 = (int16)track_right[y]      - (int16)track_left[y];
+            int16 w1 = (int16)track_right[y + 15] - (int16)track_left[y + 15];
+
+            if((w1 > 20) && ((w0 * 100) < (w1 * TRACK_OBSTACLE_PCT)))
+            {
+                int16 dl = (int16)track_left[y]  - (int16)track_left[y + 15];
+                int16 dr = (int16)track_right[y] - (int16)track_right[y + 15];
+
+                narrow_rows ++;
+                if(dl >  TRACK_OBSTACLE_EDGE)       // 左边线往右缩 -> 障碍在左
+                {
+                    left_rows ++;
+                }
+                else if(dr < -TRACK_OBSTACLE_EDGE)  // 右边线往左缩 -> 障碍在右
+                {
+                    right_rows ++;
+                }
+            }
+        }
+    }
+
+    if(narrow_rows >= TRACK_OBSTACLE_ROWS)
+    {
+        track_narrow_flag = 1;
+        if(left_rows > right_rows)
+        {
+            track_obstacle_side = -1;           // 障碍在左侧
+        }
+        else if(right_rows > left_rows)
+        {
+            track_obstacle_side = 1;            // 障碍在右侧
+        }
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     计算前瞻行偏差、归一化偏差、弯道趋势
+// 返回参数     void
+// 备注信息     控制只用远端（前瞻行）偏差。近端（车底下）永远接近居中, 一旦拿来做加权,
+//              弯道信息会被抹掉, 车会直冲不转弯（这一点用仿真验证过）。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_deviation (void)
+{
+    int16 la  = (int16)track_lookahead_row;
+    int16 dev, hw, norm, trend;
+    int16 y_near;
+
+    if(la < TRACK_ROI_TOP)        { la = TRACK_ROI_TOP; }
+    if(la > (TRACK_H - 1))        { la = TRACK_H - 1; }
+
+    // 前瞻行取 3 行中值, 单行抖动不会直接变成转向抖动
+    if((la > TRACK_ROI_TOP) && (la < (TRACK_H - 1)))
+    {
+        dev = (int16)track_med3(track_mid_fixed[la - 1], track_mid_fixed[la], track_mid_fixed[la + 1]) - (int16)(TRACK_W / 2);
+    }
+    else
+    {
+        dev = (int16)track_mid_fixed[la] - (int16)(TRACK_W / 2);
+    }
+
+    hw = (int16)track_half_width[la];
+    if(hw < 1)
+    {
+        hw = 1;
+    }
+    norm = dev * 100 / hw;
+    if(norm >  100) { norm =  100; }
+    if(norm < -100) { norm = -100; }
+
+    y_near = la + 25;
+    if(y_near > (TRACK_H - 1))
+    {
+        y_near = TRACK_H - 1;
+    }
+    trend = (int16)track_mid_fixed[la] - (int16)track_mid_fixed[y_near];
+
+    if(track_lost_flag)
+    {
+        dev   = 0;
+        norm  = 0;
+        trend = 0;
+    }
+
+    track_dev      = dev;
+    track_dev_norm = norm;
+    track_trend    = trend;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     设置前瞻行
+// 参数说明     row             前瞻行, 会被限幅到 [TRACK_LOOKAHEAD_MIN, TRACK_LOOKAHEAD_MAX]
+// 备注信息     速度越快应该看越远, 可在速度环里按当前速度调用
+//-------------------------------------------------------------------------------------------------------------------
+void track_set_lookahead (uint8 row)
+{
+    if(row < TRACK_LOOKAHEAD_MIN) { row = TRACK_LOOKAHEAD_MIN; }
+    if(row > TRACK_LOOKAHEAD_MAX) { row = TRACK_LOOKAHEAD_MAX; }
+    track_lookahead_row = row;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     清空结果
+// 备注信息     摄像头重新初始化或者切模式时清一次, 避免上一帧的残留数据被当成有效值
+//-------------------------------------------------------------------------------------------------------------------
+void track_clear (void)
+{
+    uint8 i;
+
+    for(i = 0; i < TRACK_H; i ++)
+    {
+        track_left[i]       = 0;
+        track_right[i]      = TRACK_W - 1;
+        track_mid[i]        = TRACK_W / 2;
+        track_mid_fixed[i]  = TRACK_W / 2;
+        track_half_width[i] = TRACK_W / 2;
+        track_edge_valid[i] = 0;
+        if(i < TRACK_UNIFORM_NUM)
+        {
+            track_mid_uniform[i] = TRACK_W / 2;
+        }
+    }
+    track_dev          = 0;
+    track_dev_norm     = 0;
+    track_trend        = 0;
+    track_lost_flag    = 1;
+    track_cross_flag   = 0;
+    track_island_flag  = 0;
+    track_narrow_flag  = 0;
+    track_overexposed  = 0;
+    track_obstacle_side = 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     处理一帧
+// 返回参数     void
+// 使用示例     if(mt9v03x_finish_flag) { mt9v03x_finish_flag = 0; track_process(); }
+// 备注信息     一帧只调一次, 放在主循环, 不要放中断
+//-------------------------------------------------------------------------------------------------------------------
+void track_process (void)
+{
+    track_otsu();
+
+    // 手动阈值优先(串口 k/l 调), 0 表示用大津法
+    if(0 != track_thr_manual)
+    {
+        track_threshold = track_thr_manual;
+    }
+
+    // 过曝: 画面整体很亮 + 阈值顶到上限 + 白区外面已经没有暗像素
+    // 宽直道也会占满画面大部分, 但它保留着边界, 不会同时满足这三条
+    track_overexposed = (uint8)((track_mean >= TRACK_OVER_MEAN) &&
+                                (track_threshold >= TRACK_OVER_THR) &&
+                                (track_dark_pct < TRACK_OVER_DARK_PCT));
+
+    track_edges();
+    track_detect_island();
+    track_complete();
+    track_limit_slew();
+    track_smooth_mid();
+    track_resample();
+    track_count_lost();
+    track_detect_narrow();
+    track_deviation();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     设置手动阈值（0 = 回到自动大津法）
+// 备注信息     蓝底和白色太接近、大津法阈值落在两者之间时，用手动阈值最稳
+//-------------------------------------------------------------------------------------------------------------------
+void track_set_manual_threshold (uint8 thr)
+{
+    track_thr_manual = thr;
+}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<launchConfiguration type="com.rt.hightec.agent.launcher.launchConfigurationType">
+    <stringAttribute key="ACC_HW" value="DAS JDS TriBoard TC3XX V2.0 TBB5DPA0"/>
+    <stringAttribute key="ADDITIONAL_AGENT_OPTIONS" value=""/>
+    <booleanAttribute key="ENABLE_AGENTLOG" value="false"/>
+    <booleanAttribute key="ENABLE_FLASHING" value="true"/>
+    <booleanAttribute key="ENABLE_STOPPING" value="true"/>
+    <stringAttribute key="EXECUTABLE_PATH" value="${workspace_loc}/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf"/>
+    <stringAttribute key="PPU_ELF_PATH" value=""/>
+    <stringAttribute key="STOP_FUNCTION" value="core0_main"/>
+    <stringAttribute key="SVD" value="C:/Infineon/AURIX-Studio-1.10.40/build_system/bundled-artefacts-repo/svd/tc26xbpd/1.2-3/device.svd"/>
+    <stringAttribute key="org.eclipse.cdt.launch.PROJECT_ATTR" value="Seekfree_TC264_Opensource_Library"/>
+    <listAttribute key="org.eclipse.debug.core.MAPPED_RESOURCE_PATHS">
+        <listEntry value="/Seekfree_TC264_Opensource_Library"/>
+    </listAttribute>
+    <listAttribute key="org.eclipse.debug.core.MAPPED_RESOURCE_TYPES">
+        <listEntry value="4"/>
+    </listAttribute>
+    <stringAttribute key="org.eclipse.debug.ui.ATTR_LOCATION" value="/Seekfree_TC264_Opensource_Library/Seekfree_TC264_Opensource_Library Debug.launch"/>
+    <stringAttribute key="org.eclipse.debug.ui.ATTR_PROJECT_NAME" value="Seekfree_TC264_Opensource_Library"/>
+    <booleanAttribute key="org.eclipse.debug.ui.ATTR_SHARED" value="true"/>
+    <stringAttribute key="org.eclipse.tcf.debug.MemoryMap" value="[{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 0: CPU0 TriCore 1.6E&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;ba747800-df98-47f3-8c04-a310cee0ad2f&quot;},{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 0: CPU0 TriCore 1.6E&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;e855af16-547b-428d-9029-c907c7157e25&quot;},{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 0: CPU0 TriCore 1.6E&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;0e5f4a61-2f0d-4c47-ac3a-c38423cd3696&quot;},{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 1: CPU1 TriCore 1.6P&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;ef79dcd6-a0dd-489d-b3d9-93230d7d6672&quot;},{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 0: CPU0 TriCore 1.6E&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;98ed733e-c53c-4dd9-9696-8a5ffe73194c&quot;},{&quot;FileName&quot;:&quot;C:/car/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf&quot;,&quot;ID&quot;:&quot;/DAS JDS TriBoard TC3XX V2.0 TBB5DPA0/Core 1: CPU1 TriCore 1.6P&quot;,&quot;Flags&quot;:0,&quot;UUID&quot;:&quot;48dab54c-61e2-4b3a-bccf-3ea0385fec87&quot;}]"/>
+    <stringAttribute key="org.eclipse.tcf.debug.PeerID" value="TCP:127.0.0.1:1534"/>
+    <stringAttribute key="org.eclipse.tcf.debug.ProjectName" value="Seekfree_TC264_Opensource_Library"/>
+    <booleanAttribute key="org.eclipse.tcf.debug.RunLocalAgent" value="false"/>
+    <booleanAttribute key="org.eclipse.tcf.debug.RunLocalServer" value="false"/>
+    <booleanAttribute key="org.eclipse.tcf.debug.UseLocalAgent" value="false"/>
+    <stringAttribute key="org.eclipse.tcf.debug.executable_name" value="${workspace_loc}/Seekfree_TC264_Opensource_Library/Debug/Seekfree_TC264_Opensource_Library.elf"/>
+    <stringAttribute key="sessionID" value="63b4fe4f-40f6-43d1-9dfe-937fd0b0e9ce"/>
+</launchConfiguration>
