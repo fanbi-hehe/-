@@ -22,6 +22,11 @@
 
 static uint8 view_mode     = VIEW_DEFAULT_MODE;             // 当前显示模式
 static uint8 view_div_cnt  = 0;                             // 图像刷新分频
+//------------------------------- V3: 跨核发布（CPU0 生产, CPU1 显示）-------------------------------
+volatile uint32 view_pub_seq   = 0;
+volatile uint32 view_pub_frame = 0;
+volatile uint32 view_pub_fps   = 0;
+
 static uint8 view_text_cnt = 0;                             // 文字刷新分频
 
 // 按键短按事件锁存：key_scanner() 的 KEY_SHORT_PRESS 只维持一个扫描周期（1ms），
@@ -397,4 +402,30 @@ void track_view_frame (uint32 frame, uint32 fps)
         view_draw_title(fps);
         view_draw_params(frame, fps);
     }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     V3: CPU0 发布最新帧号/帧率（不碰屏幕）
+//-------------------------------------------------------------------------------------------------------------------
+void track_view_publish (uint32 frame, uint32 fps)
+{
+    view_pub_frame = frame;
+    view_pub_fps   = fps;
+    view_pub_seq ++;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     V3: CPU1 主循环调用，有新帧才刷屏
+//-------------------------------------------------------------------------------------------------------------------
+void track_view_cpu1_loop (void)
+{
+    static uint32 last_seq = 0;
+
+    if(view_pub_seq == last_seq)
+    {
+        return;
+    }
+    last_seq = view_pub_seq;
+
+    track_view_frame(view_pub_frame, view_pub_fps);
 }

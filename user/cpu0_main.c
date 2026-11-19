@@ -353,7 +353,7 @@ int core0_main(void)
             vision_frame     ++;
             vision_frame_acc ++;
 
-            track_view_frame(vision_frame, vision_fps);         // 显示(按当前模式)
+            track_view_publish(vision_frame, vision_fps);       // V3: 只发布, 刷屏交给 CPU1
         }
 
         if((system_tick_ms - vision_last_tick) >= 500)          // 每 500ms 统计帧率 + 打印状态

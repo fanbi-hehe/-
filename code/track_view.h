@@ -42,7 +42,9 @@
 
 //====================================================接口============================================================
 void  track_view_init      (void);                      // 屏幕初始化 + 欢迎页
-void  track_view_frame     (uint32 frame, uint32 fps);  // 刷一帧
+void  track_view_frame     (uint32 frame, uint32 fps);  // 刷一帧（V3: 只由 CPU1 调用）
+void  track_view_publish   (uint32 frame, uint32 fps);  // V3: CPU0 发布最新帧号/帧率
+void  track_view_cpu1_loop (void);                      // V3: CPU1 主循环里调用, 有新帧就刷屏
 void  track_view_message   (uint16 y, const char *str); // 在指定行打印一句提示
 
 void  track_view_set_mode  (uint8 mode);                // 设置显示模式（越界回绕）
