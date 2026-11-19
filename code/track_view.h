@@ -21,10 +21,10 @@
 #include "code/track.h"
 
 //====================================================显示布局（竖屏 240x320）===========================================
-#define VIEW_IMG_X              (0)                     // 图像左上角 x
+#define VIEW_IMG_X              (26)                    // 图像左上角 x（V2: 原分辨率居中）
 #define VIEW_IMG_Y              (24)                    // 图像左上角 y
-#define VIEW_IMG_W              (240)                   // 显示宽（188 x 1.28，铺满屏宽）
-#define VIEW_IMG_H              (153)                   // 显示高（120 x 1.275，等比）
+#define VIEW_IMG_W              (188)                   // 显示宽 = 原图宽（V2: 不放大, 少画 38% 像素）
+#define VIEW_IMG_H              (120)                   // 显示高 = 原图高（V2）
 
 #define VIEW_TEXT_Y             (185)                   // 参数面板起始行
 #define VIEW_TEXT_LINE          22                      // 参数行间距
@@ -37,7 +37,7 @@
 #define VIEW_MODE_NUM           (4)
 
 #define VIEW_DEFAULT_MODE       (VIEW_MODE_BINARY)      // 上电默认模式
-#define VIEW_REFRESH_DIV        (1)                     // 每 N 帧刷一次图像，屏幕刷新是阻塞的，掉帧时可加大
+#define VIEW_REFRESH_DIV        (2)                     // V2: 隔帧刷屏, 一帧刷屏约 20ms
 #define VIEW_TEXT_DIV           (5)                     // 每 N 帧刷一次文字（文字比图像更费时）
 
 //====================================================接口============================================================
