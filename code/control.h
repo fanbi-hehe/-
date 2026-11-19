@@ -66,14 +66,14 @@
 //   两个常量都用"像素当量"表达(px->m 的比例在分子分母里相消), 所以不需要标定相机
 //   峰值差速 = PP_TRACK_PX / (2 * PP_LOOKAHEAD_PX); dev 超过前视距离后差速反而回落, 天然不发散
 //-------------------------------------------------------------------------------------------------------------------
-#define PP_LOOKAHEAD_PX         (120)                   // 前视距离(px当量): 大=平滑, 小=激进（串口 g/h 每次 ±10）
-#define PP_TRACK_PX             (45)                    // 轮距(px当量): 大=转向强（串口 d/f 每次 ±2）
+#define PP_LOOKAHEAD_PX         (160)                   // 前视距离(px当量): 大=平滑, 小=激进（串口 g/h 每次 ±10）
+#define PP_TRACK_PX             (65)                    // 轮距(px当量): 大=转向强（串口 d/f 每次 ±2）
 
 #define CTRL_DEV_FILTER_DIV     (2)                     // 偏差一阶低通: 1=不滤波, 越大越平滑也越滞后
 #define CTRL_STEER_SLEW         (2)                     // 转向变化率限制(计数/帧, 0=不限)（串口 a/q）
 #define CTRL_STEER_MAX_PCT      (30)                    // 差速硬上限(%): 纯保护, 纯跟踪峰值约 19% 到不了
 
-#define CTRL_BASE_DEFAULT       (15)                    // 默认目标速度（计数/20ms）: 15 ≈ 0.30 m/s（实测这个速度不摆）
+#define CTRL_BASE_DEFAULT       (14)                    // 默认目标速度（计数/20ms）: 14 ≈ 0.28 m/s（实测 20 以上会画龙）
 #define CTRL_BASE_MIN           (10)                    // 规划后的最低速度（计数/20ms）
 #define CTRL_BASE_MAX           (120)                   // 目标速度上限（计数/20ms, 兜底用, 真正生效的是总闸）
 #define CTRL_RAMP               (2)                     // 软启动：每 20ms 基础速度变化多少
