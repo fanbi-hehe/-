@@ -37,7 +37,7 @@
 #define VIEW_MODE_NUM           (4)
 
 #define VIEW_DEFAULT_MODE       (VIEW_MODE_BINARY)      // 上电默认模式
-#define VIEW_REFRESH_DIV        (1)                     // 每 N 帧刷一次图像，屏幕刷新是阻塞的，掉帧时可加大
+#define VIEW_REFRESH_DIV        (2)                     // 每 N 帧刷一次图像: 一帧刷屏约 20ms, 隔帧刷可把处理帧率从 30 提到 45+fps
 #define VIEW_TEXT_DIV           (5)                     // 每 N 帧刷一次文字（文字比图像更费时）
 
 //====================================================接口============================================================
