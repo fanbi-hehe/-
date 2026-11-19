@@ -57,13 +57,27 @@ static int16 ctrl_pid_calc (ctrl_pid_struct *pid, int16 target, int16 actual)
 {
     int16 err   = (int16)(target - actual);
     int32 delta = (int32)pid->kp * (int32)(err - pid->last_err) + (int32)pid->ki * (int32)err;
-    int32 out   = pid->out + delta;
+    int32 out;
+
+    // 目标为 0 时把修正量清零, 否则残留的积分会让车慢慢爬
+    if(0 == target)
+    {
+        pid->out      = 0;
+        pid->last_err = 0;
+        return 0;
+    }
+
+    pid->out += delta;                                  // pid->out 现在是"前馈之外还需要修正多少"
+    if(pid->out >  CTRL_SPEED_TRIM_MAX) { pid->out =  CTRL_SPEED_TRIM_MAX; }
+    if(pid->out < -CTRL_SPEED_TRIM_MAX) { pid->out = -CTRL_SPEED_TRIM_MAX; }
+
+    pid->last_err = err;
+
+    // 前馈: 目标速度直接换算成占空比, 目标一变立刻到位; PI 只负责修左右轮差异与负载变化
+    out = (int32)target * CTRL_SPEED_FF + pid->out;
 
     if(out >  CTRL_DUTY_MAX) { out =  CTRL_DUTY_MAX; }
     if(out < -CTRL_DUTY_MAX) { out = -CTRL_DUTY_MAX; }
-
-    pid->last_err = err;
-    pid->out      = out;
 
     return (int16)out;
 }
