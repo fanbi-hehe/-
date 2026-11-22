@@ -65,10 +65,9 @@
 //   'r' 发车  's' 停车  'w'/'x' 目标速度 ±10  '+'/'-' ±1
 //   '0'~'3' 切显示模式  'm' 循环
 //
-// 控制结构: 视觉偏差 -> 差速环(PD) -> 左右轮目标速度 -> 速度环(PI, 10ms) -> 占空比
+// 控制结构: 视觉偏差 -> 差速环(PD) -> 左右轮目标速度 -> 速度环(PI, 20ms) -> 占空比
 //          详见 code/control.h。规则不允许舵机，这里是纯差速转向。
 
-#define VISION_UART_DEBUG       (1)                                 // 1 = 每 500ms 从调试串口输出一行状态
 
 static uint32 vision_frame      = 0;                                // 已处理帧数
 static uint32 vision_fps        = 0;                                // 实时帧率
@@ -109,7 +108,7 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib  r=run  s=stop  w/x=base+-10  +-=1  b  p\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base g/h=dev d/f=trend a/q=slew n=filter Z=log\r\n");
 
     while (TRUE)
     {
@@ -128,6 +127,20 @@ int core0_main(void)
         if(control_take_run_done())
         {
             printf("run finished (%d ms), stopped\r\n", (int)CTRL_RUN_TIME_MS);
+        }
+
+        {
+            uint8 fault_event = control_take_fault_event();
+            if(CTRL_FAULT_NONE != fault_event)
+            {
+                const char *reason = "unknown";
+                if(CTRL_FAULT_VISION_TIMEOUT == fault_event) { reason = "vision timeout"; }
+                else if(CTRL_FAULT_STALL_LEFT == fault_event) { reason = "left stall"; }
+                else if(CTRL_FAULT_STALL_RIGHT == fault_event) { reason = "right stall"; }
+                else if(CTRL_FAULT_ENCODER_REVERSE == fault_event) { reason = "encoder reverse"; }
+                else if(CTRL_FAULT_ESTOP == fault_event) { reason = "emergency stop"; }
+                printf("FAULT %u: %s\r\n", (unsigned)fault_event, reason);
+            }
         }
 
         // ---- 短按 S1~S4: 切显示模式 ----
@@ -185,7 +198,16 @@ int core0_main(void)
             {
                 control_clear_fault();
                 control_start();
-                printf("run\r\n");
+                if(CTRL_RUN == control_get_state())
+                {
+                    printf("run\r\n");
+                }
+                else
+                {
+                    printf("run rejected: need fresh NORMAL path, path=%u conf=%u fault=%u\r\n",
+                           (unsigned)track_path_state, (unsigned)track_path_confidence,
+                           (unsigned)control_get_fault());
+                }
             }
             else if((ch == 's') || (ch == 'S'))
             {
@@ -214,39 +236,58 @@ int core0_main(void)
             }
             else if((ch == 'g') || (ch == 'G'))
             {
-                control_set_lookahead((int16)(control_get_lookahead() + 10));
-                printf("ld=%d\r\n", (int)control_get_lookahead());
+                control_adjust_dev_kp(1);
+                printf("dev_kp_x10000=%d\r\n", (int)control_get_dev_kp_x10000());
             }
             else if((ch == 'h') || (ch == 'H'))
             {
-                control_set_lookahead((int16)(control_get_lookahead() - 10));
-                printf("ld=%d\r\n", (int)control_get_lookahead());
+                control_adjust_dev_kp(-1);
+                printf("dev_kp_x10000=%d\r\n", (int)control_get_dev_kp_x10000());
             }
             else if((ch == 'd') || (ch == 'D'))
             {
-                control_set_track_px((int16)(control_get_track_px() + 2));
-                printf("trk=%d\r\n", (int)control_get_track_px());
+                control_adjust_trend_kp(1);
+                printf("trend_kp_x10000=%d\r\n", (int)control_get_trend_kp_x10000());
             }
             else if((ch == 'f') || (ch == 'F'))
             {
-                control_set_track_px((int16)(control_get_track_px() - 2));
-                printf("trk=%d\r\n", (int)control_get_track_px());
+                control_adjust_trend_kp(-1);
+                printf("trend_kp_x10000=%d\r\n", (int)control_get_trend_kp_x10000());
             }
             else if((ch == 'a') || (ch == 'A'))
             {
-                control_set_slew((int16)(control_get_slew() + 1));
-                printf("slew=%d\r\n", (int)control_get_slew());
+                control_adjust_ratio_slew(1);
+                printf("ratio_slew_milli=%d\r\n", (int)control_get_ratio_slew_milli());
             }
             else if((ch == 'q') || (ch == 'Q'))
             {
-                control_set_slew((int16)(control_get_slew() - 1));
-                printf("slew=%d\r\n", (int)control_get_slew());
+                control_adjust_ratio_slew(-1);
+                printf("ratio_slew_milli=%d\r\n", (int)control_get_ratio_slew_milli());
             }
             else if((ch == 'e') || (ch == 'E'))
             {
-                printf("ld=%d trk=%d slew=%d sign=%d limit=%d\r\n",
-                       (int)control_get_lookahead(), (int)control_get_track_px(), (int)control_get_slew(),
-                       (int)control_get_steer_sign(), (int)CTRL_SPEED_LIMIT);
+                printf("dev=%d trend=%d slew=%d sign=%d limit=%d filter=%u logs=%u\r\n",
+                       (int)control_get_dev_kp_x10000(), (int)control_get_trend_kp_x10000(),
+                       (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
+                       (int)CTRL_SPEED_LIMIT, (unsigned)control_get_speed_filter(),
+                       (unsigned)control_log_count());
+            }
+            else if((ch == 'n') || (ch == 'N'))
+            {
+                control_cycle_speed_filter();
+                printf("speed filter=%u (0 raw, 1 avg3, 2 avg5, 3 ema)\r\n",
+                       (unsigned)control_get_speed_filter());
+            }
+            else if((ch == 'z') || (ch == 'Z'))
+            {
+                if(CTRL_IDLE != control_get_state())
+                {
+                    printf("enter IDLE before log export\r\n");
+                }
+                else
+                {
+                    control_log_dump();
+                }
             }
             else if((ch == 'i') || (ch == 'I'))
             {
@@ -310,16 +351,17 @@ int core0_main(void)
             else if((ch == 'v') || (ch == 'V'))
             {
                 uint8 k;
-                printf("--- vision dump: y l r mid midF valid ---\r\n");
+                printf("--- vision dump: y l r mid midF valid ls rs ms ---\r\n");
                 for(k = 0; k < 9; k ++)
                 {
                     uint8 yy = (uint8)(k * 15);
                     if(yy >= TRACK_H) { yy = TRACK_H - 1; }
-                    printf("y=%3u l=%3u r=%3u mid=%4u midF=%4u v=%u\r\n",
+                    printf("y=%3u l=%3u r=%3u mid=%4u midF=%4u v=%u ls=%u rs=%u ms=%u\r\n",
                            (unsigned)yy,
                            (unsigned)track_left[yy],  (unsigned)track_right[yy],
                            (unsigned)track_mid[yy],   (unsigned)track_mid_fixed[yy],
-                           (unsigned)track_edge_valid[yy]);
+                           (unsigned)track_edge_valid[yy], (unsigned)track_left_src[yy],
+                           (unsigned)track_right_src[yy], (unsigned)track_mid_src[yy]);
                 }
             }
             else if((ch == 'u') || (ch == 'U'))
@@ -329,16 +371,22 @@ int core0_main(void)
             }
             else if((ch == 'b') || (ch == 'B'))
             {
-                printf("base=%d out=%d dir=%d/%d sign=%d\r\n",
+                printf("base=%d out=%d dir=%d/%d sign=%d filter=%u raw=%d/%d\r\n",
                        (int)control_get_base_cmd(), (int)control_get_base_out(),
-                       (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
+                       (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign(),
+                       (unsigned)control_get_speed_filter(),
+                       (int)control_get_raw_speed_l(), (int)control_get_raw_speed_r());
             }
             else if((ch == 'p') || (ch == 'P'))
             {
-                printf("st=%u base=%d/%d steer=%d spd=%d/%d duty=%d/%d dir=%d/%d sign=%d\r\n",
-                       (unsigned)control_get_state(),
-                       (int)control_get_base_cmd(), (int)control_get_base_out(), (int)control_get_steer(),
-                       (int)control_get_speed_l(), (int)control_get_speed_r(),
+                printf("st=%u path=%u hold=%lu conf=%u white=%u fault=%u\r\n",
+                       (unsigned)control_get_state(), (unsigned)track_path_state,
+                       (unsigned long)track_path_hold_ms, (unsigned)track_path_confidence,
+                       (unsigned)track_whiteout_rows, (unsigned)control_get_fault());
+                printf("base=%d/%d ratio=%d tgt=%d/%d spd=%d/%d duty=%d/%d dir=%d/%d sign=%d\r\n",
+                       (int)control_get_base_cmd(), (int)control_get_base_out(), (int)control_get_turn_milli(),
+                       (int)control_get_target_l_x10(), (int)control_get_target_r_x10(),
+                       (int)control_get_speed_l_x10(), (int)control_get_speed_r_x10(),
                        (int)control_get_duty_l(), (int)control_get_duty_r(),
                        (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
             }
@@ -348,6 +396,7 @@ int core0_main(void)
         {
             mt9v03x_finish_flag = 0;
 
+            control_notify_frame();
             track_process();                                    // 视觉: 阈值/边线/中线/偏差/元素
             control_vision_update();                            // 控制: 速度规划 + 方向环
             vision_frame     ++;

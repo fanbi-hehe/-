@@ -241,7 +241,7 @@ static void view_draw_params (uint32 frame, uint32 fps)
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
-    sprintf(line, "BASE%3d STEER%4d ", (int)control_get_base_out(), (int)control_get_steer());
+    sprintf(line, "BASE%3d RAT%5d ", (int)control_get_base_out(), (int)control_get_turn_milli());
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
@@ -257,8 +257,9 @@ static void view_draw_params (uint32 frame, uint32 fps)
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
-    sprintf(line, "FL L%u C%u I%u N%u O%u  ", (unsigned)track_lost_flag, (unsigned)track_cross_flag,
-            (unsigned)track_island_flag, (unsigned)track_narrow_flag, (unsigned)track_overexposed);
+    sprintf(line, "P%u H%4lu C%3u W%2u F%u ", (unsigned)track_path_state,
+            (unsigned long)track_path_hold_ms, (unsigned)track_path_confidence,
+            (unsigned)track_whiteout_rows, (unsigned)control_get_fault());
     ips200_show_string(4, y, line);
 }
 
@@ -275,13 +276,17 @@ static void view_draw_scan (void)
 
     for(i = TRACK_ROI_TOP; i < TRACK_H; i += 2)
     {
-        uint16 color_l = (0 != track_edge_valid[i]) ? RGB565_RED  : RGB565_GRAY;
-        uint16 color_r = (0 != track_edge_valid[i]) ? RGB565_BLUE : RGB565_GRAY;
+        uint16 color_l = (TRACK_EDGE_MEASURED == track_left_src[i]) ? RGB565_RED : RGB565_GRAY;
+        uint16 color_r = (TRACK_EDGE_MEASURED == track_right_src[i]) ? RGB565_BLUE : RGB565_GRAY;
+        uint16 color_m = RGB565_GRAY;
+
+        if(TRACK_MID_BOTH_MEASURED == track_mid_src[i]) { color_m = RGB565_GREEN; }
+        else if(TRACK_MID_SINGLE_ESTIMATED == track_mid_src[i]) { color_m = RGB565_YELLOW; }
 
         y = (int16)view_sy((uint8)i);
         view_point_safe((int16)view_sx(track_left[i]),      y, color_l);
         view_point_safe((int16)view_sx(track_right[i]),     y, color_r);
-        view_point_safe((int16)view_sx(track_mid_fixed[i]), y, RGB565_GREEN);
+        view_point_safe((int16)view_sx(track_mid_fixed[i]), y, color_m);
     }
 
     // 前瞻行：黄色虚线
@@ -331,10 +336,11 @@ static void view_draw_param_page (uint32 frame, uint32 fps)
     sprintf(line, "TRD %4d   LA %3u    ", (int)track_trend, (unsigned)track_lookahead_row);
     ips200_show_string(4, y, line);            y += 24;
 
-    sprintf(line, "LOST %u  CROSS %u    ", (unsigned)track_lost_flag, (unsigned)track_cross_flag);
+    sprintf(line, "PATH %u HOLD %lu ", (unsigned)track_path_state, (unsigned long)track_path_hold_ms);
     ips200_show_string(4, y, line);            y += 24;
 
-    sprintf(line, "ISLE %u  NARROW %u   ", (unsigned)track_island_flag, (unsigned)track_narrow_flag);
+    sprintf(line, "CONF %u WHITE %u C%u ", (unsigned)track_path_confidence,
+            (unsigned)track_whiteout_rows, (unsigned)track_cross_flag);
     ips200_show_string(4, y, line);            y += 24;
 
     sprintf(line, "FRAME %5u  FPS %3u ", (unsigned)frame, (unsigned)fps);

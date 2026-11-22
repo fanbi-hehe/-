@@ -51,6 +51,38 @@
 #define TRACK_OVER_THR          (230)
 #define TRACK_OVER_DARK_PCT     (2)
 
+// V5.2: whiteout is an observation label, not a frame-level fault by itself.
+#define TRACK_WHITEOUT_ROW_PCT  (95)
+#define TRACK_CONTROL_BAND_HALF (2)
+#define TRACK_CONTROL_MIN_ROWS  (2)
+#define TRACK_PATH_HOLD_MAX_MS  (120U)
+#define TRACK_PATH_RECOVERY_MS  (60U)
+
+typedef enum
+{
+    TRACK_EDGE_INVALID = 0,
+    TRACK_EDGE_MEASURED,
+    TRACK_EDGE_CLIPPED,
+    TRACK_EDGE_EXTRAPOLATED
+} track_edge_src_enum;
+
+typedef enum
+{
+    TRACK_MID_INVALID = 0,
+    TRACK_MID_BOTH_MEASURED,
+    TRACK_MID_SINGLE_ESTIMATED,
+    TRACK_MID_EXTRAPOLATED,
+    TRACK_MID_WHITEOUT
+} track_mid_src_enum;
+
+typedef enum
+{
+    TRACK_PATH_LOST = 0,
+    TRACK_PATH_NORMAL,
+    TRACK_PATH_HOLD,
+    TRACK_PATH_RECOVERY
+} track_path_state_enum;
+
 //====================================================3. 处理结果======================================================
 extern uint8  track_threshold;
 extern uint8  track_bin_pct[5];                         // 灰度分布: <100/100-150/150-190/190-215/>215 的百分比
@@ -60,6 +92,9 @@ extern uint8  track_right[TRACK_H];                     // 右边线 x
 extern uint8  track_mid[TRACK_H];                       // 原始中线 x
 extern uint8  track_mid_fixed[TRACK_H];                 // 单边补线后的中线 x
 extern uint8  track_half_width[TRACK_H];                // 估计的赛道半宽
+extern uint8  track_left_src[TRACK_H];
+extern uint8  track_right_src[TRACK_H];
+extern uint8  track_mid_src[TRACK_H];
 extern uint8  track_edge_valid[TRACK_H];                // 1 = 该行是真实跟踪到的（未外推）
 extern uint8  track_mid_uniform[TRACK_UNIFORM_NUM];     // 均匀化后的中线（底->顶）
 extern int16  track_dev;                                // 前瞻行偏差(px), 负=赛道偏左, 正=偏右
@@ -73,7 +108,17 @@ extern uint8  track_overexposed;
 extern int8   track_obstacle_side;                      // 障碍/窄道在哪一侧: -1 左, +1 右, 0 无/不确定
 extern uint8  track_mean;                               // ROI 平均灰度
 extern uint8  track_dark_pct;                           // ROI 中暗像素占比 %
-extern uint8  track_lookahead_row;                      // 当前实际使用的前瞻行
+extern uint8  track_lookahead_row;
+extern uint8  track_whiteout_rows;
+extern uint8  track_whiteout_run_max;
+extern uint8  track_measured_rows;
+extern uint8  track_control_valid;
+extern uint8  track_far_rows;
+extern uint8  track_near_rows;
+extern uint8  track_path_state;
+extern uint8  track_path_confidence;
+extern uint32 track_path_hold_ms;
+extern uint32 track_frame_stamp_ms;                      // 当前实际使用的前瞻行
 
 //====================================================4. 接口==========================================================
 void track_process(void);                               // 处理一帧（主循环里调用）
