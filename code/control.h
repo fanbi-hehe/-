@@ -27,6 +27,7 @@
 #define CTRL_STEER_SIGN         (+1)
 #define CTRL_DEV_KP_DEFAULT     (0.0025f)
 #define CTRL_TREND_KP_DEFAULT   (0.0008f)
+#define CTRL_TREND_FF_DEFAULT   (0.0006f)
 #define CTRL_FILTER_ALPHA       (0.50f)
 #define CTRL_TURN_RATIO_MAX     (0.30f)
 #define CTRL_RATIO_SLEW_DEFAULT (0.07f)
@@ -35,6 +36,7 @@
 #define CTRL_BASE_MAX           (120)
 #define CTRL_RAMP               (2.0f)
 #define CTRL_WHITEOUT_MIN_SCALE (0.70f)
+#define CTRL_WHITEOUT_FOLLOW_SCALE (0.70f)
 #define CTRL_RECOVERY_SCALE     (0.85f)
 
 #define CTRL_VISION_TIMEOUT_MS  (60U)
@@ -101,9 +103,11 @@ int8  control_get_steer_sign(void);
 
 void  control_adjust_dev_kp(int16 dir);
 void  control_adjust_trend_kp(int16 dir);
+void  control_adjust_trend_ff(int16 dir);
 void  control_adjust_ratio_slew(int16 dir);
 int16 control_get_dev_kp_x10000(void);
 int16 control_get_trend_kp_x10000(void);
+int16 control_get_trend_ff_x10000(void);
 int16 control_get_ratio_slew_milli(void);
 
 void  control_cycle_speed_filter(void);

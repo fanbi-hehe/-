@@ -108,7 +108,7 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base g/h=dev d/f=trend a/q=slew n=filter Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base g/h=dev d/f=trend t/y=ff a/q=slew n=filter Z=log\r\n");
 
     while (TRUE)
     {
@@ -254,6 +254,16 @@ int core0_main(void)
                 control_adjust_trend_kp(-1);
                 printf("trend_kp_x10000=%d\r\n", (int)control_get_trend_kp_x10000());
             }
+            else if((ch == 't') || (ch == 'T'))
+            {
+                control_adjust_trend_ff(1);
+                printf("trend_ff_x10000=%d\r\n", (int)control_get_trend_ff_x10000());
+            }
+            else if((ch == 'y') || (ch == 'Y'))
+            {
+                control_adjust_trend_ff(-1);
+                printf("trend_ff_x10000=%d\r\n", (int)control_get_trend_ff_x10000());
+            }
             else if((ch == 'a') || (ch == 'A'))
             {
                 control_adjust_ratio_slew(1);
@@ -266,8 +276,9 @@ int core0_main(void)
             }
             else if((ch == 'e') || (ch == 'E'))
             {
-                printf("dev=%d trend=%d slew=%d sign=%d limit=%d filter=%u logs=%u\r\n",
+                printf("dev=%d trend=%d ff=%d slew=%d sign=%d limit=%d filter=%u logs=%u\r\n",
                        (int)control_get_dev_kp_x10000(), (int)control_get_trend_kp_x10000(),
+                       (int)control_get_trend_ff_x10000(),
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)CTRL_SPEED_LIMIT, (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
@@ -379,10 +390,12 @@ int core0_main(void)
             }
             else if((ch == 'p') || (ch == 'P'))
             {
-                printf("st=%u path=%u hold=%lu conf=%u white=%u fault=%u\r\n",
+                printf("st=%u path=%u hold=%lu conf=%u white=%u side=%d wrows=%u wms=%lu fault=%u\r\n",
                        (unsigned)control_get_state(), (unsigned)track_path_state,
                        (unsigned long)track_path_hold_ms, (unsigned)track_path_confidence,
-                       (unsigned)track_whiteout_rows, (unsigned)control_get_fault());
+                       (unsigned)track_whiteout_rows, (int)track_whiteout_follow_side,
+                       (unsigned)track_whiteout_follow_rows,
+                       (unsigned long)track_whiteout_follow_ms, (unsigned)control_get_fault());
                 printf("base=%d/%d ratio=%d tgt=%d/%d spd=%d/%d duty=%d/%d dir=%d/%d sign=%d\r\n",
                        (int)control_get_base_cmd(), (int)control_get_base_out(), (int)control_get_turn_milli(),
                        (int)control_get_target_l_x10(), (int)control_get_target_r_x10(),

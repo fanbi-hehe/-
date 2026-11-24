@@ -40,14 +40,20 @@ uint8 track_path_state          = TRACK_PATH_LOST;
 uint8 track_path_confidence     = 0;
 uint32 track_path_hold_ms       = 0;
 uint32 track_frame_stamp_ms     = 0;
+int8  track_whiteout_follow_side = 0;
+uint8 track_whiteout_follow_rows = 0;
+uint32 track_whiteout_follow_ms = 0;
 
 extern volatile uint32 system_tick_ms;
 static uint8 track_has_valid_path = 0;
-static uint32 track_last_valid_ms = 0;
+static uint32 track_last_valid_ms = 0;          // last real normal observation
+static uint32 track_last_evidence_ms = 0;        // real observation or fresh single-edge evidence
+static uint32 track_whiteout_follow_since_ms = 0;
 static uint32 track_recovery_since_ms = 0;
 static int16 track_last_good_dev = 0;
 static int16 track_last_good_norm = 0;
 static int16 track_last_good_trend = 0;
+static int16 track_last_good_half_width = TRACK_W / 2;
 static uint8 track_hold_confidence = 0;
 uint8 track_far_rows = 0;
 uint8 track_near_rows = 0;
@@ -797,6 +803,89 @@ static uint8 track_sample_mid (int16 center, int16 *mid, int16 *half_width)
     return 0;
 }
 
+//-------------------------------------------------------------------------------------------------------------------
+// 函数名称     全白区域的另一侧可信单边采样
+// 备注信息     先找离近端最近的单边簇，再平均簇中心前后各5行；左右来源不可混用。
+//              只使用当前帧真实单边，不读取纯外推或WHITEOUT中线。
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_single_edge_row (uint8 y, int8 *side)
+{
+    uint8 left_measured;
+    uint8 right_measured;
+
+    if((0 == track_edge_valid[y]) || (TRACK_MID_SINGLE_ESTIMATED != track_mid_src[y]))
+    {
+        return 0;
+    }
+
+    left_measured = (TRACK_EDGE_MEASURED == track_left_src[y]);
+    right_measured = (TRACK_EDGE_MEASURED == track_right_src[y]);
+    if(left_measured == right_measured)
+    {
+        return 0;
+    }
+
+    *side = left_measured ? -1 : 1;
+    return 1;
+}
+
+static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
+                                         int8 *side, uint8 *row_count)
+{
+    int16 y;
+    int16 anchor = -1;
+    int16 anchor_distance = TRACK_H;
+    int8 anchor_side = 0;
+    int32 mid_sum = 0;
+    int32 y_sum = 0;
+    uint8 rows = 0;
+
+    for(y = 60; y < TRACK_H; y ++)
+    {
+        int8 row_side = 0;
+        if(track_single_edge_row((uint8)y, &row_side))
+        {
+            int16 distance = y - near;
+            if(distance < 0) { distance = -distance; }
+            if(distance < anchor_distance)
+            {
+                anchor = y;
+                anchor_distance = distance;
+                anchor_side = row_side;
+            }
+        }
+    }
+
+    if(anchor < 0)
+    {
+        return 0;
+    }
+
+    for(y = anchor - TRACK_WHITEOUT_FOLLOW_SPAN;
+        y <= (anchor + TRACK_WHITEOUT_FOLLOW_SPAN); y ++)
+    {
+        int8 row_side = 0;
+        if((y >= 60) && (y < TRACK_H) &&
+           track_single_edge_row((uint8)y, &row_side) && (row_side == anchor_side))
+        {
+            mid_sum += track_mid_fixed[y];
+            y_sum += y;
+            rows ++;
+        }
+    }
+
+    if(rows < TRACK_WHITEOUT_FOLLOW_MIN_ROWS)
+    {
+        return 0;
+    }
+
+    *mid = (int16)((mid_sum + (int32)(rows / 2U)) / rows);
+    *mean_y = (int16)((y_sum + (int32)(rows / 2U)) / rows);
+    *side = anchor_side;
+    *row_count = rows;
+    return 1;
+}
+
 static void track_deviation (void)
 {
     int16 la = (int16)track_lookahead_row;
@@ -809,6 +898,9 @@ static void track_deviation (void)
     int16 norm = track_last_good_norm;
     int16 trend = track_last_good_trend;
     uint8 observation_valid = 0;
+    uint8 edge_follow_valid = 0;
+    int8 edge_follow_side = 0;
+    uint8 edge_follow_rows = 0;
     uint32 now = system_tick_ms;
 
     (void)near_hw;
@@ -832,13 +924,59 @@ static void track_deviation (void)
         if(norm < -100) { norm = -100; }
     }
 
+    // V5.3: if the ordinary center is unavailable, require fresh evidence from the other side.
+    if((0 == observation_valid) && track_has_valid_path &&
+       (TRACK_PATH_LOST != track_path_state) &&
+       (track_whiteout_rows > 0) && (0 == track_overexposed))
+    {
+        int16 edge_mid = 0;
+        int16 edge_y = 0;
+        int8 edge_side = 0;
+        uint8 edge_rows = 0;
+
+        if(track_sample_whiteout_edge(near, &edge_mid, &edge_y, &edge_side, &edge_rows))
+        {
+            int32 offset;
+            int16 jump;
+            trend = track_last_good_trend;
+            if(trend > TRACK_WHITEOUT_TREND_LIMIT) { trend = TRACK_WHITEOUT_TREND_LIMIT; }
+            if(trend < -TRACK_WHITEOUT_TREND_LIMIT) { trend = -TRACK_WHITEOUT_TREND_LIMIT; }
+
+            // trend = far_mid - near_mid. Scale it by the actual row distance of the edge cluster.
+            offset = (int32)trend * (la - edge_y) / (la - near);
+            far_mid = (int16)(edge_mid + offset);
+            if(far_mid < 0) { far_mid = 0; }
+            if(far_mid > (TRACK_W - 1)) { far_mid = TRACK_W - 1; }
+
+            dev = far_mid - (TRACK_W / 2);
+            jump = dev - track_last_good_dev;
+            if((jump <= TRACK_WHITEOUT_DEV_JUMP_MAX) &&
+               (jump >= -TRACK_WHITEOUT_DEV_JUMP_MAX))
+            {
+                hw = track_last_good_half_width;
+                if(hw < 1) { hw = 1; }
+                norm = dev * 100 / hw;
+                if(norm >  100) { norm =  100; }
+                if(norm < -100) { norm = -100; }
+                edge_follow_valid = 1;
+                edge_follow_side = edge_side;
+                edge_follow_rows = edge_rows;
+            }
+        }
+    }
+
     if(observation_valid)
     {
         track_has_valid_path = 1;
         track_last_valid_ms = now;
+        track_last_evidence_ms = now;
         track_last_good_dev = dev;
         track_last_good_norm = norm;
         track_last_good_trend = trend;
+        track_last_good_half_width = hw;
+        track_whiteout_follow_side = 0;
+        track_whiteout_follow_rows = 0;
+        track_whiteout_follow_ms = 0;
 
         if(TRACK_PATH_NORMAL == track_path_state)
         {
@@ -870,9 +1008,29 @@ static void track_deviation (void)
             }
         }
     }
+    else if(edge_follow_valid)
+    {
+        uint8 conf = (uint8)(40U + edge_follow_rows * 5U);
+        if(TRACK_PATH_WHITEOUT_FOLLOW != track_path_state)
+        {
+            track_whiteout_follow_since_ms = now;
+        }
+        track_path_state = TRACK_PATH_WHITEOUT_FOLLOW;
+        track_path_confidence = (conf > 60U) ? 60U : conf;
+        track_path_hold_ms = now - track_last_valid_ms;
+        track_recovery_since_ms = 0;
+        track_last_evidence_ms = now;
+        track_whiteout_follow_side = edge_follow_side;
+        track_whiteout_follow_rows = edge_follow_rows;
+        track_whiteout_follow_ms = now - track_whiteout_follow_since_ms;
+        // Do not update last_good_* or last_valid_ms: fallback output is not a new real measurement.
+    }
     else
     {
         track_recovery_since_ms = 0;
+        track_whiteout_follow_side = 0;
+        track_whiteout_follow_rows = 0;
+        track_whiteout_follow_ms = 0;
 
         if(0 == track_has_valid_path)
         {
@@ -881,7 +1039,7 @@ static void track_deviation (void)
         }
         else
         {
-            uint32 lost_elapsed = now - track_last_valid_ms;
+            uint32 lost_elapsed = now - track_last_evidence_ms;
             if(lost_elapsed > TRACK_PATH_HOLD_MAX_MS)
             {
                 track_path_state = TRACK_PATH_LOST;
@@ -971,12 +1129,18 @@ void track_clear (void)
     track_path_confidence = 0;
     track_path_hold_ms = 0;
     track_frame_stamp_ms = 0;
+    track_whiteout_follow_side = 0;
+    track_whiteout_follow_rows = 0;
+    track_whiteout_follow_ms = 0;
     track_has_valid_path = 0;
     track_last_valid_ms = 0;
+    track_last_evidence_ms = 0;
+    track_whiteout_follow_since_ms = 0;
     track_recovery_since_ms = 0;
     track_last_good_dev = 0;
     track_last_good_norm = 0;
     track_last_good_trend = 0;
+    track_last_good_half_width = TRACK_W / 2;
     track_hold_confidence = 0;
     track_far_rows = 0;
     track_near_rows = 0;

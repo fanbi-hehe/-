@@ -57,6 +57,10 @@
 #define TRACK_CONTROL_MIN_ROWS  (2)
 #define TRACK_PATH_HOLD_MAX_MS  (120U)
 #define TRACK_PATH_RECOVERY_MS  (60U)
+#define TRACK_WHITEOUT_FOLLOW_MIN_ROWS (2)
+#define TRACK_WHITEOUT_FOLLOW_SPAN     (5)
+#define TRACK_WHITEOUT_TREND_LIMIT     (60)
+#define TRACK_WHITEOUT_DEV_JUMP_MAX    (60)
 
 typedef enum
 {
@@ -80,7 +84,8 @@ typedef enum
     TRACK_PATH_LOST = 0,
     TRACK_PATH_NORMAL,
     TRACK_PATH_HOLD,
-    TRACK_PATH_RECOVERY
+    TRACK_PATH_RECOVERY,
+    TRACK_PATH_WHITEOUT_FOLLOW
 } track_path_state_enum;
 
 //====================================================3. 处理结果======================================================
@@ -119,6 +124,9 @@ extern uint8  track_path_state;
 extern uint8  track_path_confidence;
 extern uint32 track_path_hold_ms;
 extern uint32 track_frame_stamp_ms;                      // 当前实际使用的前瞻行
+extern int8   track_whiteout_follow_side;                // -1 = 左边线可信，+1 = 右边线可信
+extern uint8  track_whiteout_follow_rows;
+extern uint32 track_whiteout_follow_ms;
 
 //====================================================4. 接口==========================================================
 void track_process(void);                               // 处理一帧（主循环里调用）

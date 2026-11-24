@@ -257,9 +257,10 @@ static void view_draw_params (uint32 frame, uint32 fps)
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
-    sprintf(line, "P%u H%4lu C%3u W%2u F%u ", (unsigned)track_path_state,
+    sprintf(line, "P%u H%4lu C%3u W%2u S%d F%u ", (unsigned)track_path_state,
             (unsigned long)track_path_hold_ms, (unsigned)track_path_confidence,
-            (unsigned)track_whiteout_rows, (unsigned)control_get_fault());
+            (unsigned)track_whiteout_rows, (int)track_whiteout_follow_side,
+            (unsigned)control_get_fault());
     ips200_show_string(4, y, line);
 }
 
@@ -339,8 +340,8 @@ static void view_draw_param_page (uint32 frame, uint32 fps)
     sprintf(line, "PATH %u HOLD %lu ", (unsigned)track_path_state, (unsigned long)track_path_hold_ms);
     ips200_show_string(4, y, line);            y += 24;
 
-    sprintf(line, "CONF %u WHITE %u C%u ", (unsigned)track_path_confidence,
-            (unsigned)track_whiteout_rows, (unsigned)track_cross_flag);
+    sprintf(line, "CONF %u WHITE %u SIDE%d ", (unsigned)track_path_confidence,
+            (unsigned)track_whiteout_rows, (int)track_whiteout_follow_side);
     ips200_show_string(4, y, line);            y += 24;
 
     sprintf(line, "FRAME %5u  FPS %3u ", (unsigned)frame, (unsigned)fps);

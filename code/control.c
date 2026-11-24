@@ -20,6 +20,7 @@ static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
+static float ctrl_trend_ff = CTRL_TREND_FF_DEFAULT;
 static float ctrl_turn_ratio = 0.0f;
 static float ctrl_hold_ratio = 0.0f;
 static float ctrl_ratio_slew = CTRL_RATIO_SLEW_DEFAULT;
@@ -492,12 +493,16 @@ void control_vision_update (void)
     {
         case TRACK_PATH_NORMAL:
         case TRACK_PATH_RECOVERY:
+        case TRACK_PATH_WHITEOUT_FOLLOW:
             ctrl_dev_f += CTRL_FILTER_ALPHA * ((float)track_dev - ctrl_dev_f);
             ctrl_trend_f += CTRL_FILTER_ALPHA * ((float)track_trend - ctrl_trend_f);
-            target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f) * ctrl_steer_sign;
+            // Raw trend adds immediate feedforward; existing filtering, slew and total limit remain.
+            target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
+                            ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
             ctrl_ratio_limited(target_ratio);
             ctrl_base_f = (float)ctrl_base_cmd;
             if(TRACK_PATH_RECOVERY == path_state) { ctrl_base_f *= CTRL_RECOVERY_SCALE; }
+            if(TRACK_PATH_WHITEOUT_FOLLOW == path_state) { ctrl_base_f *= CTRL_WHITEOUT_FOLLOW_SCALE; }
             if(TRACK_PATH_NORMAL == path_state) { ctrl_hold_ratio = ctrl_turn_ratio; }
             break;
 
@@ -672,12 +677,17 @@ void control_adjust_trend_kp (int16 dir)
 {
     ctrl_trend_kp = ctrl_clampf(ctrl_trend_kp + dir * 0.0001f, 0.0f, 0.0200f);
 }
+void control_adjust_trend_ff (int16 dir)
+{
+    ctrl_trend_ff = ctrl_clampf(ctrl_trend_ff + dir * 0.0001f, 0.0f, 0.0040f);
+}
 void control_adjust_ratio_slew (int16 dir)
 {
     ctrl_ratio_slew = ctrl_clampf(ctrl_ratio_slew + dir * 0.01f, 0.01f, 0.30f);
 }
 int16 control_get_dev_kp_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp * 10000.0f); }
 int16 control_get_trend_kp_x10000 (void) { return ctrl_round_i16(ctrl_trend_kp * 10000.0f); }
+int16 control_get_trend_ff_x10000 (void) { return ctrl_round_i16(ctrl_trend_ff * 10000.0f); }
 int16 control_get_ratio_slew_milli (void) { return ctrl_round_i16(ctrl_ratio_slew * 1000.0f); }
 
 void control_cycle_speed_filter (void)
