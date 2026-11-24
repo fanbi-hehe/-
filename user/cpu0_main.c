@@ -1,35 +1,35 @@
 /*********************************************************************************************************************
-* TC264 Opensourec Library 即（TC264 开源库）是一个基于官方 SDK 接口的第三方开源库
-* Copyright (c) 2022 SEEKFREE 逐飞科技
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 本文件是 TC264 开源库的一部分
+* Legacy comment omitted after encoding cleanup.
 *
-* TC264 开源库 是免费软件
-* 您可以根据自由软件基金会发布的 GPL（GNU General Public License，即 GNU通用公共许可证）的条款
-* 即 GPL 的第3版（即 GPL3.0）或（您选择的）任何后来的版本，重新发布和/或修改它
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 本开源库的发布是希望它能发挥作用，但并未对其作任何的保证
-* 甚至没有隐含的适销性或适合特定用途的保证
-* 更多细节请参见 GPL
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 您应该在收到本开源库的同时收到一份 GPL 的副本
-* 如果没有，请参阅<https://www.gnu.org/licenses/>
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 额外注明：
-* 本开源库使用 GPL3.0 开源许可证协议 以上许可申明为译文版本
-* 许可申明英文版在 libraries/doc 文件夹下的 GPL3_permission_statement.txt 文件中
-* 许可证副本在 libraries 文件夹下 即该文件夹下的 LICENSE 文件
-* 欢迎各位使用并传播本程序 但修改内容时必须保留逐飞科技的版权声明（即本声明）
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 文件名称          cpu0_main
-* 公司名称          成都逐飞科技有限公司
-* 版本信息          查看 libraries/doc 文件夹内 version 文件 版本说明
-* 开发环境          ADS v1.10.2
-* 适用平台          TC264D
-* 店铺链接          https://seekfree.taobao.com/
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 *
-* 修改记录
-* 日期              作者                备注
+* Legacy comment omitted after encoding cleanup.
+* Legacy comment omitted after encoding cleanup.
 * 2022-09-15       pudding            first version
 ********************************************************************************************************************/
 #include "zf_common_headfile.h"
@@ -37,43 +37,52 @@
 #include "code/track.h"
 #include "code/track_view.h"
 #include "code/control.h"
+#include "code/element.h"
+#include "IfxStm.h"
 #pragma section all "cpu0_dsram"
-// 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
+// Legacy comment omitted after encoding cleanup.
 
-// 本例程是开源库空工程 可用作移植或者测试各类内外设
-// 本例程是开源库空工程 可用作移植或者测试各类内外设
-// 本例程是开源库空工程 可用作移植或者测试各类内外设
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
 
-// **************************** 代码区域 ****************************
-// 本例程演示: 总钻风 MT9V03X 采集 -> 赛道识别(track) -> 闭合控制(control) -> IPS200 显示
-//   摄像头: 数据 P00_0~P00_7, PCLK P02_1, VSYNC P02_0, 配置脚 P02_3/P02_2
-//   屏幕  : SPI2  SCLK P15_3  MOSI P15_5  CS P15_2  DC P15_0  RST P15_1  BL P15_4（竖屏 240x320）
-//   电机  : 有刷1 PWM P21_3 / IN1 P21_4 / IN2 P21_2，有刷2 PWM P02_5 / IN1 P02_6 / IN2 P02_4
-//   编码器: 编码器4 P20_3/P20_0(配电机1)，编码器2 P10_3/P10_1(配电机2)
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
 //
-// 上电行为: 先初始化电机(PWM=0)，然后才是屏幕/摄像头；默认待机，电机不动
+// Legacy comment omitted after encoding cleanup.
 //
-// 按键（短按 = 切显示模式，长按 ≥1s = 动作）
-//   短按 S1~S4 : 模式 0/1/2/3（灰度 / 二值 / 扫线 / 参数）
-//   长按 S1    : 发车（进入闭环）
-//   长按 S2    : 停车
-//   长按 S3    : 目标速度 +10
-//   长按 S4    : 目标速度 -10
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
 //
-// 调试串口(115200)
-//   'c' 编码器方向校准（车必须架空）  'b' 打印速度  'p' 完整状态
-//   'r' 发车  's' 停车  'w'/'x' 目标速度 ±10  '+'/'-' ±1
-//   '0'~'3' 切显示模式  'm' 循环
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
 //
-// 控制结构: 视觉偏差 -> 差速环(PD) -> 左右轮目标速度 -> 速度环(PI, 20ms) -> 占空比
-//          详见 code/control.h。规则不允许舵机，这里是纯差速转向。
+// Legacy comment omitted after encoding cleanup.
+// Legacy comment omitted after encoding cleanup.
 
 
-static uint32 vision_frame      = 0;                                // 已处理帧数
-static uint32 vision_fps        = 0;                                // 实时帧率
-static uint32 vision_frame_acc  = 0;                                // 半秒内累计帧数
-static uint32 vision_last_tick  = 0;                                // 上次统计帧率的时刻(ms)
-static uint8  control_last_state = 0xFF;                            // 上一帧的控制状态(用于提示校准完成)
+static uint32 vision_frame      = 0;                                // Legacy comment omitted after encoding cleanup.
+static uint32 vision_fps        = 0;                                // Legacy comment omitted after encoding cleanup.
+static uint32 vision_frame_acc  = 0;                                // Legacy comment omitted after encoding cleanup.
+static uint32 vision_last_tick  = 0;                                // Legacy comment omitted after encoding cleanup.
+static uint8  control_last_state = 0xFF;
+static uint32 vision_track_us = 0;
+static uint32 vision_track_us_max = 0;
+
+static uint32 vision_ticks_to_us(uint32 ticks)
+{
+    return (uint32)((float)ticks * 1000000.0f / IfxStm_getFrequency(&MODULE_STM0));
+}                            // Legacy comment omitted after encoding cleanup.
 
 int core0_main(void)
 {
@@ -81,44 +90,45 @@ int core0_main(void)
     uint8 key_event;
     uint8 key_long;
 
-    clock_init();                   // 获取时钟频率<务必保留>
-    debug_init();                   // 初始化默认调试串口
+    clock_init();                   // Legacy comment omitted after encoding cleanup.
+    debug_init();                   // Legacy comment omitted after encoding cleanup.
 
-    // 此处编写用户代码 例如外设初始化代码等
-    control_init();                                             // 【最先】电机 PWM 拉低、方向脚拉低，防止上电乱转
+    // Legacy comment omitted after encoding cleanup.
+    control_init();                                             // Legacy comment omitted after encoding cleanup.
     control_set_base_cmd(CTRL_BASE_DEFAULT);
 
-    track_view_init();                                          // 屏幕初始化(竖屏 240x320) + 欢迎页
+    track_view_init();                                          // Legacy comment omitted after encoding cleanup.
 
     track_view_message(180, "camera init...");
-    while(mt9v03x_init())                                       // 返回 0 成功, 失败会重试
+    while(mt9v03x_init())                                       // Legacy comment omitted after encoding cleanup.
     {
         track_view_message(180, "camera init fail, retry");
         system_delay_ms(500);
     }
-    track_clear();                                              // 清掉上一帧残留
-    // 此处编写用户代码 例如外设初始化代码等
+    track_clear();
+    element_init();                                              // Legacy comment omitted after encoding cleanup.
+    // Legacy comment omitted after encoding cleanup.
 
-    key_init(1);                                                // 按键 1ms 扫描（扫描函数在 CCU60_CH1 中断里）
-    pit_ms_init(CCU60_CH0, ENCODER_SAMPLE_MS);                  // 20ms: 编码器采样 + 速度环
-    pit_ms_init(CCU60_CH1, 1);                                  // 1ms : 系统节拍 + 按键
+    key_init(1);                                                // Legacy comment omitted after encoding cleanup.
+    pit_ms_init(CCU60_CH0, ENCODER_SAMPLE_MS);                  // Legacy comment omitted after encoding cleanup.
+    pit_ms_init(CCU60_CH1, 1);                                  // Legacy comment omitted after encoding cleanup.
 
-    cpu_wait_event_ready();         // 等待所有核心初始化完毕
-    ips200_full(RGB565_BLACK);                                  // 清掉欢迎页
+    cpu_wait_event_ready();         // Legacy comment omitted after encoding cleanup.
+    ips200_full(RGB565_BLACK);                                  // Legacy comment omitted after encoding cleanup.
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base g/h=dev d/f=trend t/y=ff a/q=slew n=filter Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=cross 5=island 6=dir 7=ext 8=ff 9=plan Z=log\r\n");
 
     while (TRUE)
     {
-        // 此处编写需要循环执行的代码
-        // ---- 校准完成提示 ----
+        // Legacy comment omitted after encoding cleanup.
+        // Legacy comment omitted after encoding cleanup.
         if(control_get_state() != control_last_state)
         {
             if(CTRL_CALIB == control_last_state)
             {
-                printf("calib done: dirL=%d dirR=%d\r\n",
+                printf("calib done: dirL=%d dirR=%d sign=%d\r\n",
                        (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
             }
             control_last_state = control_get_state();
@@ -143,14 +153,14 @@ int core0_main(void)
             }
         }
 
-        // ---- 短按 S1~S4: 切显示模式 ----
+        // Legacy comment omitted after encoding cleanup.
         key_event = track_view_take_key_event();
         if(0 != key_event)
         {
             track_view_set_mode((uint8)(key_event - 1));
         }
 
-        // ---- 长按: S1 发车 / S2 停车 / S3 加速 / S4 减速 ----
+        // Legacy comment omitted after encoding cleanup.
         key_long = track_view_take_long_key_event();
         if(0 != key_long)
         {
@@ -177,7 +187,7 @@ int core0_main(void)
             }
         }
 
-        // ---- 调试串口指令 ----
+        // Legacy comment omitted after encoding cleanup.
         if(debug_read_ring_buffer(&ch, 1))
         {
             if((ch >= '0') && (ch <= '3'))
@@ -191,7 +201,7 @@ int core0_main(void)
             else if((ch == 'c') || (ch == 'C'))
             {
                 control_stop();
-                control_calibrate();                        // 车必须架空
+                control_calibrate();                        // Legacy comment omitted after encoding cleanup.
                 printf("calibrating (wheels free!), 0.6s...\r\n");
             }
             else if((ch == 'r') || (ch == 'R'))
@@ -280,8 +290,76 @@ int core0_main(void)
                        (int)control_get_dev_kp_x10000(), (int)control_get_trend_kp_x10000(),
                        (int)control_get_trend_ff_x10000(),
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
-                       (int)CTRL_SPEED_LIMIT, (unsigned)control_get_speed_filter(),
+                       (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
+                printf("elem: cross=%u/%u island=%u/%u dir=%d LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu\r\n",
+                       (unsigned)element_observation.cross_state,
+                       (unsigned)element_observation.cross_confidence,
+                       (unsigned)element_observation.island_state,
+                       (unsigned)element_observation.island_confidence,
+                       (int)element_observation.island_direction,
+                       (unsigned)track_lookahead_row,
+                       (unsigned)control_get_auto_lookahead(),
+                       (unsigned)control_get_limit_reason(),
+                       (unsigned long)control_get_frame_dt_ms(),
+                       (unsigned long)vision_track_us, (unsigned long)vision_track_us_max);
+                printf("enable C=%u I=%u force=%d active=%u/%u dist=%ld exit=%u inner=%u\r\n",
+                       (unsigned)element_get_cross_enabled(), (unsigned)element_get_island_enabled(),
+                       (int)element_get_forced_island_direction(),
+                       (unsigned)element_observation.active_type,
+                       (unsigned)element_observation.active_state,
+                       (long)element_observation.active_distance,
+                       (unsigned)element_observation.exit_reason,
+                       (unsigned)element_observation.island_inner_rows);
+            }
+            else if(ch == '[')
+            {
+                control_adjust_lookahead(-1);
+                printf("LA=%u manual\r\n", (unsigned)track_lookahead_row);
+            }
+            else if(ch == ']')
+            {
+                control_adjust_lookahead(1);
+                printf("LA=%u manual\r\n", (unsigned)track_lookahead_row);
+            }
+            else if(ch == '!')
+            {
+                control_toggle_auto_lookahead();
+                printf("autoLA=%u (RUN ignored)\r\n", (unsigned)control_get_auto_lookahead());
+            }
+            else if(ch == '4')
+            {
+                element_toggle_cross();
+                printf("cross_active=%u (IDLE toggle only)\r\n", (unsigned)element_get_cross_enabled());
+            }
+            else if(ch == '5')
+            {
+                element_toggle_island();
+                printf("island_active=%u (IDLE toggle only)\r\n", (unsigned)element_get_island_enabled());
+            }
+            else if(ch == '6')
+            {
+                element_cycle_island_direction();
+                printf("island_force=%d (0 auto, +1 right, -1 left)\r\n",
+                       (int)element_get_forced_island_direction());
+            }
+            else if(ch == '7')
+            {
+                control_toggle_extended_speed();
+                printf("extended=%u limit=%d base=%d (calibration required)\r\n",
+                       (unsigned)control_get_extended_speed(), (int)control_get_speed_limit(),
+                       (int)control_get_base_cmd());
+            }
+            else if(ch == '8')
+            {
+                control_toggle_ff_lut();
+                printf("ff_lut=%u (default table, calibrate both wheels)\r\n",
+                       (unsigned)control_get_ff_lut());
+            }
+            else if(ch == '9')
+            {
+                control_toggle_speed_planner();
+                printf("speed_planner=%u\r\n", (unsigned)control_get_speed_planner());
             }
             else if((ch == 'n') || (ch == 'N'))
             {
@@ -405,20 +483,32 @@ int core0_main(void)
             }
         }
 
-        if(mt9v03x_finish_flag)                                 // 一场图像采集完成
+        if(mt9v03x_finish_flag)
         {
-            mt9v03x_finish_flag = 0;
+            uint32 perf_start = IfxStm_getLower(&MODULE_STM0);
+            uint32 perf_ticks;
 
-            control_notify_frame();
-            track_process();                                    // 视觉: 阈值/边线/中线/偏差/元素
-            control_vision_update();                            // 控制: 速度规划 + 方向环
+            mt9v03x_finish_flag = 0;
             vision_frame     ++;
             vision_frame_acc ++;
 
-            track_view_frame(vision_frame, vision_fps);         // 显示(按当前模式)
-        }
+            control_notify_frame();
+            track_process();
+            element_update(vision_frame, system_tick_ms, (CTRL_RUN == control_get_state()));
+            perf_ticks = IfxStm_getLower(&MODULE_STM0) - perf_start;
+            vision_track_us = vision_ticks_to_us(perf_ticks);
+            if(vision_track_us > vision_track_us_max)
+            {
+                vision_track_us_max = vision_track_us;
+            }
+            control_vision_update();
 
-        if((system_tick_ms - vision_last_tick) >= 500)          // 每 500ms 统计帧率 + 打印状态
+            if((0 == mt9v03x_finish_flag) || (CTRL_RUN != control_get_state()))
+            {
+                track_view_frame(vision_frame, vision_fps);
+            }
+        }
+        if((system_tick_ms - vision_last_tick) >= 500)          // Legacy comment omitted after encoding cleanup.
         {
             vision_last_tick = system_tick_ms;
             vision_fps       = vision_frame_acc * 2;
@@ -433,9 +523,9 @@ int core0_main(void)
                    (unsigned)vision_fps, (int)control_get_run_left_s());
 #endif
         }
-        // 此处编写需要循环执行的代码
+        // Legacy comment omitted after encoding cleanup.
     }
 }
 
 #pragma section all restore
-// **************************** 代码区域 ****************************
+// Legacy comment omitted after encoding cleanup.

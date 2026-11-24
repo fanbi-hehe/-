@@ -37,7 +37,9 @@
 #define TRACK_SLOPE_LIMIT       (3)                     // 单行边线斜率限幅, 防止断线外推跑飞
 #define TRACK_LOST_ROWS         (5)                     // 前瞻行以下有效行少于此数判为丢线
 #define TRACK_CROSS_RATIO       (130)                   // 十字: 行宽比下方 20 行宽出 30% 以上（透视下正常应越来越窄）
-#define TRACK_CROSS_ROWS        (20)                    // 十字: 这样的行数多于此值
+#define TRACK_CROSS_ROWS        (20)
+#define TRACK_ISLAND_MIN_ROWS   (3)
+#define TRACK_ISLAND_DIR_VOTES  (2)                    // 十字: 这样的行数多于此值
 #define TRACK_OBSTACLE_PCT      (60)                    // 窄道: 行宽小于下方参考行的 60%
 #define TRACK_OBSTACLE_ROWS     (8)                     // 窄道: 连续行数多于此值
 #define TRACK_OBSTACLE_EDGE     (4)                     // 边线相对下方 15 行内缩超过 4 px 才算被障碍顶住
@@ -106,6 +108,24 @@ extern int16  track_dev;                                // 前瞻行偏差(px), 负=赛
 extern int16  track_dev_norm;                           // 偏差 / 半宽 * 100 (%)
 extern int16  track_trend;                              // 远处相对近处的横向变化(px), 用来看弯的急缓
 extern uint8  track_lost_flag;                          // 1 = 丢线
+/* V5.4 shadow features: observation only, never a direct motor command. */
+typedef struct
+{
+    uint8  cross_rows;
+    uint8  cross_span;
+    int16  cross_top;
+    int16  cross_bottom;
+    uint16 cross_ratio_max;       // width/reference_width * 100
+    uint8  island_rows;
+    uint8  island_span;
+    int16  island_top;
+    int16  island_bottom;
+    int8   island_direction;      // +1 right corridor, -1 left corridor
+    uint8  island_gap_avg;
+    uint8  island_outer_avg;
+} track_element_features_t;
+
+extern track_element_features_t track_element_features;
 extern uint8  track_cross_flag;                         // 1 = 十字 / 宽道
 extern uint8  track_island_flag;                        // 1 = 环岛入口（中间夹一段蓝底）
 extern uint8  track_narrow_flag;                        // 1 = 窄道 / 贴边障碍

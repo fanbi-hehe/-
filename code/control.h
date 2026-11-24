@@ -16,6 +16,10 @@
 #define CTRL_SPEED_FULL         (120)
 #define CTRL_SPEED_LIMIT_PCT    (20)
 #define CTRL_SPEED_LIMIT        ((int16)((int32)CTRL_SPEED_FULL * CTRL_SPEED_LIMIT_PCT / 100))
+#define CTRL_EXTENDED_SPEED_LIMIT   (60)
+#define CTRL_EXTENDED_SPEED_DEFAULT (0)
+#define CTRL_FF_LUT_DEFAULT         (0)
+#define CTRL_SPEED_PLANNER_DEFAULT  (0)
 
 // 20 ms incremental PI. Floating conversion keeps the same units and formula.
 #define CTRL_SPEED_KP           (9.0f)
@@ -30,7 +34,18 @@
 #define CTRL_TREND_FF_DEFAULT   (0.0006f)
 #define CTRL_FILTER_ALPHA       (0.50f)
 #define CTRL_TURN_RATIO_MAX     (0.30f)
-#define CTRL_RATIO_SLEW_DEFAULT (0.07f)
+#define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
+#define CTRL_FRAME_REF_MS         (20.0f)
+#define CTRL_FRAME_DT_MAX_MS      (40U)
+#define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
+#define CTRL_LA_CHANGE_MIN_MS       (200U)
+#define CTRL_LIMIT_NONE             (0)
+#define CTRL_LIMIT_OUTER_WHEEL      (1)
+#define CTRL_LIMIT_ELEMENT          (2)
+#define CTRL_LIMIT_RECOVERY         (3)
+#define CTRL_LIMIT_WHITEOUT         (4)
+#define CTRL_LIMIT_ELEMENT_ABORT    (5)
+#define CTRL_LIMIT_CURVE            (6)
 
 #define CTRL_BASE_DEFAULT       (14)
 #define CTRL_BASE_MAX           (120)
@@ -105,6 +120,18 @@ void  control_adjust_dev_kp(int16 dir);
 void  control_adjust_trend_kp(int16 dir);
 void  control_adjust_trend_ff(int16 dir);
 void  control_adjust_ratio_slew(int16 dir);
+void  control_adjust_lookahead(int16 dir);
+void  control_toggle_auto_lookahead(void);
+uint8 control_get_auto_lookahead(void);
+void  control_toggle_extended_speed(void);
+uint8 control_get_extended_speed(void);
+int16 control_get_speed_limit(void);
+void  control_toggle_ff_lut(void);
+uint8 control_get_ff_lut(void);
+void  control_toggle_speed_planner(void);
+uint8 control_get_speed_planner(void);
+uint8 control_get_limit_reason(void);
+uint32 control_get_frame_dt_ms(void);
 int16 control_get_dev_kp_x10000(void);
 int16 control_get_trend_kp_x10000(void);
 int16 control_get_trend_ff_x10000(void);

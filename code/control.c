@@ -1,4 +1,6 @@
 #include "code/control.h"
+#include "code/element.h"
+#include <math.h>
 
 static volatile uint8 ctrl_state = CTRL_IDLE;
 static uint8 ctrl_fault = CTRL_FAULT_NONE;
@@ -16,6 +18,15 @@ static int8 ctrl_steer_sign = CTRL_STEER_SIGN;
 
 static float ctrl_base_f = 0.0f;
 static float ctrl_base_out_f = 0.0f;
+static uint8 ctrl_limit_reason = CTRL_LIMIT_NONE;
+static uint8 ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+static uint32 ctrl_last_vision_ms = 0;
+static uint32 ctrl_frame_dt_ms = 20;
+static uint32 ctrl_last_la_change_ms = 0;
+static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
+static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
+static uint8 ctrl_ff_lut_enabled = CTRL_FF_LUT_DEFAULT;
+static uint8 ctrl_speed_planner_enabled = CTRL_SPEED_PLANNER_DEFAULT;
 static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
@@ -90,6 +101,12 @@ typedef struct
     uint8 confidence;
     uint8 white_rows;
     uint8 fault;
+    uint8 cross_state;
+    uint8 island_state;
+    uint8 limit_reason;
+    uint8 lookahead_row;
+    int8 island_direction;
+    uint8 frame_dt_ms;
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -222,12 +239,50 @@ static void ctrl_log_write (void)
     ctrl_log[i].confidence = track_path_confidence;
     ctrl_log[i].white_rows = track_whiteout_rows;
     ctrl_log[i].fault = ctrl_fault;
+    ctrl_log[i].cross_state = element_observation.cross_state;
+    ctrl_log[i].island_state = element_observation.island_state;
+    ctrl_log[i].limit_reason = ctrl_limit_reason;
+    ctrl_log[i].lookahead_row = track_lookahead_row;
+    ctrl_log[i].island_direction = element_observation.island_direction;
+    ctrl_log[i].frame_dt_ms = (ctrl_frame_dt_ms > 255U) ? 255U : (uint8)ctrl_frame_dt_ms;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
 }
 
-static int16 ctrl_pid_calc (ctrl_pid_struct *pid, float target, float actual)
+static int16 ctrl_speed_limit (void)
+{
+    return ctrl_extended_speed ? CTRL_EXTENDED_SPEED_LIMIT : CTRL_SPEED_LIMIT;
+}
+
+static float ctrl_feedforward (uint8 wheel, float target)
+{
+    static const uint16 speed_table[8] = {0, 6, 12, 18, 24, 36, 48, 60};
+    static const uint16 left_duty[8] = {0, 960, 1920, 2880, 3840, 5760, 7680, 9600};
+    static const uint16 right_duty[8] = {0, 960, 1920, 2880, 3840, 5760, 7680, 9600};
+    const uint16 *duty_table = (CTRL_RIGHT_WHEEL == wheel) ? right_duty : left_duty;
+    float speed = ctrl_absf(target);
+    float sign = (target < 0.0f) ? -1.0f : 1.0f;
+    float duty = 0.0f;
+    uint8 i;
+
+    if(0 == ctrl_ff_lut_enabled) { return target * ctrl_ff_cmd; }
+    for(i = 1; i < 8U; i ++)
+    {
+        if(speed <= (float)speed_table[i])
+        {
+            float position = (speed - (float)speed_table[i - 1]) /
+                             (float)(speed_table[i] - speed_table[i - 1]);
+            duty = (float)duty_table[i - 1] + position *
+                   (float)(duty_table[i] - duty_table[i - 1]);
+            return sign * duty;
+        }
+        duty = (float)duty_table[i];
+    }
+    return sign * duty;
+}
+
+static int16 ctrl_pid_calc (ctrl_pid_struct *pid, float target, float actual, float ff)
 {
     float err;
     float delta;
@@ -247,7 +302,7 @@ static int16 ctrl_pid_calc (ctrl_pid_struct *pid, float target, float actual)
     delta = pid->kp * (err - pid->last_err) + pid->ki * err;
     old_trim = pid->out;
     candidate = ctrl_clampf(old_trim + delta, -CTRL_SPEED_TRIM_MAX, CTRL_SPEED_TRIM_MAX);
-    duty_unsat = target * ctrl_ff_cmd + candidate;
+    duty_unsat = ff + candidate;
 
     if(((duty_unsat > (float)CTRL_DUTY_MAX) && (candidate > old_trim)) ||
        ((duty_unsat < -(float)CTRL_DUTY_MAX) && (candidate < old_trim)))
@@ -257,7 +312,7 @@ static int16 ctrl_pid_calc (ctrl_pid_struct *pid, float target, float actual)
 
     pid->out = candidate;
     pid->last_err = err;
-    duty = target * ctrl_ff_cmd + pid->out;
+    duty = ff + pid->out;
     duty = ctrl_clampf(duty, -(float)CTRL_DUTY_MAX, (float)CTRL_DUTY_MAX);
     return ctrl_round_i16(duty);
 }
@@ -266,6 +321,10 @@ static void ctrl_reset_motion (void)
 {
     ctrl_base_f = 0.0f;
     ctrl_base_out_f = 0.0f;
+    ctrl_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_last_vision_ms = 0;
+    ctrl_frame_dt_ms = 20;
     ctrl_dev_f = 0.0f;
     ctrl_trend_f = 0.0f;
     ctrl_turn_ratio = 0.0f;
@@ -295,6 +354,10 @@ static void ctrl_enter_fault (uint8 fault)
     ctrl_state = CTRL_FAULT;
     ctrl_base_f = 0.0f;
     ctrl_base_out_f = 0.0f;
+    ctrl_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_last_vision_ms = 0;
+    ctrl_frame_dt_ms = 20;
     ctrl_target_l_f = 0.0f;
     ctrl_target_r_f = 0.0f;
     ctrl_turn_ratio = 0.0f;
@@ -400,6 +463,10 @@ void control_stop (void)
     ctrl_state = CTRL_IDLE;
     ctrl_base_f = 0.0f;
     ctrl_base_out_f = 0.0f;
+    ctrl_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_last_vision_ms = 0;
+    ctrl_frame_dt_ms = 20;
     ctrl_target_l_f = 0.0f;
     ctrl_target_r_f = 0.0f;
     ctrl_turn_ratio = 0.0f;
@@ -457,24 +524,96 @@ void control_calibrate (void)
     ctrl_state = CTRL_CALIB;
 }
 
-static float ctrl_ratio_limited (float target)
+static float ctrl_ratio_limited (float target, uint32 dt_ms)
 {
     float delta;
+    float slew = ctrl_ratio_slew * ((float)dt_ms / CTRL_FRAME_REF_MS);
     target = ctrl_clampf(target, -CTRL_TURN_RATIO_MAX, CTRL_TURN_RATIO_MAX);
-    delta = ctrl_clampf(target - ctrl_turn_ratio, -ctrl_ratio_slew, ctrl_ratio_slew);
+    delta = ctrl_clampf(target - ctrl_turn_ratio, -slew, slew);
     ctrl_turn_ratio += delta;
     return ctrl_turn_ratio;
+}
+
+static void ctrl_auto_lookahead_update (uint32 now_ms)
+{
+    static const uint16 speed_table[] = {0, 14, 24, 36, 48};
+    static const uint8 row_table[] = {60, 60, 55, 50, 45};
+    float speed;
+    uint8 i;
+    uint8 row;
+
+    if(0 == ctrl_auto_lookahead) { return; }
+    if((now_ms - ctrl_last_la_change_ms) < CTRL_LA_CHANGE_MIN_MS) { return; }
+
+    speed = ctrl_absf(ctrl_base_out_f);
+    row = row_table[0];
+    for(i = 1; i < 5; i ++)
+    {
+        if(speed <= (float)speed_table[i])
+        {
+            float span = (float)(speed_table[i] - speed_table[i - 1]);
+            float position = (speed - (float)speed_table[i - 1]) / span;
+            position = ctrl_clampf(position, 0.0f, 1.0f);
+            row = (uint8)ctrl_round_i16((float)row_table[i - 1] +
+                  position * (float)(row_table[i] - row_table[i - 1]));
+            break;
+        }
+        row = row_table[i];
+    }
+    if(row != track_lookahead_row)
+    {
+        track_set_lookahead(row);
+        ctrl_last_la_change_ms = now_ms;
+    }
+}
+
+static float ctrl_curve_speed_limit (float ratio)
+{
+    static const float ratio_table[5] = {0.0f, 0.08f, 0.16f, 0.24f, 0.30f};
+    static const uint16 speed_table[5] = {60, 48, 36, 28, 24};
+    uint8 i;
+    ratio = ctrl_absf(ratio);
+    for(i = 1; i < 5U; i ++)
+    {
+        if(ratio <= ratio_table[i])
+        {
+            float position = (ratio - ratio_table[i - 1]) /
+                             (ratio_table[i] - ratio_table[i - 1]);
+            return (float)speed_table[i - 1] + position *
+                   (float)(speed_table[i] - speed_table[i - 1]);
+        }
+    }
+    return (float)speed_table[4];
 }
 
 void control_vision_update (void)
 {
     float target_ratio;
+    float filter_alpha;
+    uint32 now = system_tick_ms;
+    uint32 dt_ms;
     uint8 path_state = track_path_state;
+    uint8 element_path = 0;
+    int16 dev_sample = track_dev;
+    int16 trend_sample = track_trend;
+
+    if(0 == ctrl_last_vision_ms) { dt_ms = 20U; }
+    else { dt_ms = now - ctrl_last_vision_ms; }
+    ctrl_last_vision_ms = now;
+    if(0U == dt_ms) { dt_ms = 1U; }
+    if(dt_ms > CTRL_FRAME_DT_MAX_MS) { dt_ms = CTRL_FRAME_DT_MAX_MS; }
+    ctrl_frame_dt_ms = dt_ms;
+    filter_alpha = 1.0f - powf(1.0f - CTRL_FILTER_ALPHA,
+                               (float)dt_ms / CTRL_FRAME_REF_MS);
+    ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
 
     if(CTRL_RUN != ctrl_state)
     {
         ctrl_base_f = 0.0f;
         ctrl_base_out_f = 0.0f;
+        ctrl_limit_reason = CTRL_LIMIT_NONE;
+        ctrl_last_vision_ms = 0;
+        ctrl_frame_dt_ms = 20;
         ctrl_target_l_f = 0.0f;
         ctrl_target_r_f = 0.0f;
         ctrl_turn_ratio = 0.0f;
@@ -483,7 +622,30 @@ void control_vision_update (void)
         return;
     }
 
-    if(0 == ctrl_base_cmd) { path_state = TRACK_PATH_LOST; }
+    if(element_guidance.active && element_guidance.stop_request)
+    {
+        ctrl_base_f = 0.0f;
+        ctrl_turn_ratio = 0.0f;
+        ctrl_hold_ratio = 0.0f;
+        ctrl_dev_f = 0.0f;
+        ctrl_trend_f = 0.0f;
+        ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT_ABORT;
+        ctrl_last_path_state = track_path_state;
+        return;
+    }
+
+    if(0 == ctrl_base_cmd)
+    {
+        path_state = TRACK_PATH_LOST;
+    }
+    else if(element_guidance.active && element_guidance.path_valid)
+    {
+        element_path = 1;
+        path_state = TRACK_PATH_NORMAL;
+        dev_sample = element_guidance.dev;
+        trend_sample = element_guidance.trend;
+    }
+
     if((TRACK_PATH_HOLD == path_state) && (TRACK_PATH_HOLD != ctrl_last_path_state))
     {
         ctrl_hold_ratio = ctrl_turn_ratio;
@@ -494,15 +656,30 @@ void control_vision_update (void)
         case TRACK_PATH_NORMAL:
         case TRACK_PATH_RECOVERY:
         case TRACK_PATH_WHITEOUT_FOLLOW:
-            ctrl_dev_f += CTRL_FILTER_ALPHA * ((float)track_dev - ctrl_dev_f);
-            ctrl_trend_f += CTRL_FILTER_ALPHA * ((float)track_trend - ctrl_trend_f);
-            // Raw trend adds immediate feedforward; existing filtering, slew and total limit remain.
-            target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
-                            ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
-            ctrl_ratio_limited(target_ratio);
+            ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
+            ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
+            if(element_path)
+            {
+                target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
+                                ctrl_trend_ff * (float)trend_sample) * ctrl_steer_sign;
+            }
+            else
+            {
+                target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
+                                ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
+            }
+            ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
-            if(TRACK_PATH_RECOVERY == path_state) { ctrl_base_f *= CTRL_RECOVERY_SCALE; }
-            if(TRACK_PATH_WHITEOUT_FOLLOW == path_state) { ctrl_base_f *= CTRL_WHITEOUT_FOLLOW_SCALE; }
+            if(TRACK_PATH_RECOVERY == path_state)
+            {
+                ctrl_base_f *= CTRL_RECOVERY_SCALE;
+                ctrl_plan_limit_reason = CTRL_LIMIT_RECOVERY;
+            }
+            if(TRACK_PATH_WHITEOUT_FOLLOW == path_state)
+            {
+                ctrl_base_f *= CTRL_WHITEOUT_FOLLOW_SCALE;
+                ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
+            }
             if(TRACK_PATH_NORMAL == path_state) { ctrl_hold_ratio = ctrl_turn_ratio; }
             break;
 
@@ -513,7 +690,8 @@ void control_vision_update (void)
             float progress = elapsed / (float)TRACK_PATH_HOLD_MAX_MS;
             float scale = 1.0f - (1.0f - CTRL_WHITEOUT_MIN_SCALE) * progress;
             ctrl_base_f = (float)ctrl_base_cmd * scale;
-            ctrl_ratio_limited(ctrl_hold_ratio * scale);
+            ctrl_ratio_limited(ctrl_hold_ratio * scale, dt_ms);
+            ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
             break;
         }
 
@@ -526,6 +704,26 @@ void control_vision_update (void)
             ctrl_trend_f = 0.0f;
             break;
     }
+
+    if(ctrl_speed_planner_enabled && (ctrl_base_f > 0.0f))
+    {
+        float curve_limit = ctrl_curve_speed_limit(ctrl_turn_ratio);
+        if(ctrl_base_f > curve_limit)
+        {
+            ctrl_base_f = curve_limit;
+            ctrl_plan_limit_reason = CTRL_LIMIT_CURVE;
+        }
+    }
+
+    if(element_guidance.active &&
+       (element_guidance.base_limit >= 0) &&
+       (ctrl_base_f > (float)element_guidance.base_limit))
+    {
+        ctrl_base_f = (float)element_guidance.base_limit;
+        ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
+    }
+    if(element_path) { ctrl_hold_ratio = ctrl_turn_ratio; }
+    ctrl_auto_lookahead_update(now);
     ctrl_last_path_state = path_state;
 }
 
@@ -535,6 +733,8 @@ void control_task (void)
     int16 enc_r;
     uint32 now = system_tick_ms;
     float diff;
+    float base_target;
+    float ratio_abs;
 
     encoder_update();
     enc_l = encoder_get_delta(CTRL_LEFT_WHEEL) * ctrl_enc_dir_l;
@@ -571,6 +771,10 @@ void control_task (void)
         ctrl_duty_l = 0;
         ctrl_duty_r = 0;
         ctrl_base_out_f = 0.0f;
+    ctrl_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_last_vision_ms = 0;
+    ctrl_frame_dt_ms = 20;
         motor_stop(CTRL_LEFT_WHEEL);
         motor_stop(CTRL_RIGHT_WHEEL);
         return;
@@ -636,22 +840,36 @@ void control_task (void)
         return;
     }
 
-    if(ctrl_base_out_f < ctrl_base_f)
+    base_target = ctrl_base_f;
+    ratio_abs = ctrl_absf(ctrl_turn_ratio);
+    if(base_target > ((float)ctrl_speed_limit() / (1.0f + ratio_abs)))
+    {
+        base_target = (float)ctrl_speed_limit() / (1.0f + ratio_abs);
+        ctrl_limit_reason = CTRL_LIMIT_OUTER_WHEEL;
+    }
+    else
+    {
+        ctrl_limit_reason = ctrl_plan_limit_reason;
+    }
+
+    if(ctrl_base_out_f < base_target)
     {
         ctrl_base_out_f += CTRL_RAMP;
-        if(ctrl_base_out_f > ctrl_base_f) { ctrl_base_out_f = ctrl_base_f; }
+        if(ctrl_base_out_f > base_target) { ctrl_base_out_f = base_target; }
     }
-    else if(ctrl_base_out_f > ctrl_base_f)
+    else if(ctrl_base_out_f > base_target)
     {
         ctrl_base_out_f -= CTRL_RAMP;
-        if(ctrl_base_out_f < ctrl_base_f) { ctrl_base_out_f = ctrl_base_f; }
+        if(ctrl_base_out_f < base_target) { ctrl_base_out_f = base_target; }
     }
 
     diff = ctrl_base_out_f * ctrl_turn_ratio;
-    ctrl_target_l_f = ctrl_clampf(ctrl_base_out_f + diff, -CTRL_SPEED_LIMIT, CTRL_SPEED_LIMIT);
-    ctrl_target_r_f = ctrl_clampf(ctrl_base_out_f - diff, -CTRL_SPEED_LIMIT, CTRL_SPEED_LIMIT);
-    ctrl_duty_l = ctrl_pid_calc(&ctrl_pid_l, ctrl_target_l_f, ctrl_speed_l_f);
-    ctrl_duty_r = ctrl_pid_calc(&ctrl_pid_r, ctrl_target_r_f, ctrl_speed_r_f);
+    ctrl_target_l_f = ctrl_clampf(ctrl_base_out_f + diff, -(float)ctrl_speed_limit(), (float)ctrl_speed_limit());
+    ctrl_target_r_f = ctrl_clampf(ctrl_base_out_f - diff, -(float)ctrl_speed_limit(), (float)ctrl_speed_limit());
+    ctrl_duty_l = ctrl_pid_calc(&ctrl_pid_l, ctrl_target_l_f, ctrl_speed_l_f,
+                                ctrl_feedforward(CTRL_LEFT_WHEEL, ctrl_target_l_f));
+    ctrl_duty_r = ctrl_pid_calc(&ctrl_pid_r, ctrl_target_r_f, ctrl_speed_r_f,
+                                ctrl_feedforward(CTRL_RIGHT_WHEEL, ctrl_target_r_f));
     motor_set_duty(CTRL_LEFT_WHEEL, (int16)(ctrl_duty_l * CTRL_LEFT_MOTOR_SIGN));
     motor_set_duty(CTRL_RIGHT_WHEEL, (int16)(ctrl_duty_r * CTRL_RIGHT_MOTOR_SIGN));
     ctrl_log_write();
@@ -660,11 +878,39 @@ void control_task (void)
 void control_set_base_cmd (int16 base)
 {
     if(base < 0) { base = 0; }
-    if(base > CTRL_SPEED_LIMIT) { base = CTRL_SPEED_LIMIT; }
+    if(base > ctrl_speed_limit()) { base = ctrl_speed_limit(); }
     if(base > CTRL_BASE_MAX) { base = CTRL_BASE_MAX; }
     ctrl_base_cmd = base;
 }
 int16 control_get_base_cmd (void) { return ctrl_base_cmd; }
+
+void control_toggle_extended_speed (void)
+{
+    if(CTRL_RUN == ctrl_state) { return; }
+    ctrl_extended_speed = (0 == ctrl_extended_speed) ? 1 : 0;
+    if((0 == ctrl_extended_speed) && (ctrl_base_cmd > CTRL_SPEED_LIMIT))
+    {
+        control_set_base_cmd(CTRL_SPEED_LIMIT);
+    }
+}
+uint8 control_get_extended_speed (void) { return ctrl_extended_speed; }
+int16 control_get_speed_limit (void) { return ctrl_speed_limit(); }
+
+void control_toggle_ff_lut (void)
+{
+    if(CTRL_RUN == ctrl_state) { return; }
+    ctrl_ff_lut_enabled = (0 == ctrl_ff_lut_enabled) ? 1 : 0;
+    ctrl_pid_reset(&ctrl_pid_l);
+    ctrl_pid_reset(&ctrl_pid_r);
+}
+uint8 control_get_ff_lut (void) { return ctrl_ff_lut_enabled; }
+
+void control_toggle_speed_planner (void)
+{
+    if(CTRL_RUN == ctrl_state) { return; }
+    ctrl_speed_planner_enabled = (0 == ctrl_speed_planner_enabled) ? 1 : 0;
+}
+uint8 control_get_speed_planner (void) { return ctrl_speed_planner_enabled; }
 
 void control_toggle_steer_sign (void) { ctrl_steer_sign = (int8)(-ctrl_steer_sign); }
 int8 control_get_steer_sign (void) { return ctrl_steer_sign; }
@@ -689,6 +935,26 @@ int16 control_get_dev_kp_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp * 100
 int16 control_get_trend_kp_x10000 (void) { return ctrl_round_i16(ctrl_trend_kp * 10000.0f); }
 int16 control_get_trend_ff_x10000 (void) { return ctrl_round_i16(ctrl_trend_ff * 10000.0f); }
 int16 control_get_ratio_slew_milli (void) { return ctrl_round_i16(ctrl_ratio_slew * 1000.0f); }
+
+void control_adjust_lookahead (int16 dir)
+{
+    int16 row = (int16)track_lookahead_row + dir * 2;
+    ctrl_auto_lookahead = 0;
+    if(row < TRACK_LOOKAHEAD_MIN) { row = TRACK_LOOKAHEAD_MIN; }
+    if(row > TRACK_LOOKAHEAD_MAX) { row = TRACK_LOOKAHEAD_MAX; }
+    track_set_lookahead((uint8)row);
+}
+
+void control_toggle_auto_lookahead (void)
+{
+    if(CTRL_RUN == ctrl_state) { return; }
+    ctrl_auto_lookahead = (0 == ctrl_auto_lookahead) ? 1 : 0;
+    ctrl_last_la_change_ms = system_tick_ms - CTRL_LA_CHANGE_MIN_MS;
+}
+
+uint8 control_get_auto_lookahead (void) { return ctrl_auto_lookahead; }
+uint8 control_get_limit_reason (void) { return ctrl_limit_reason; }
+uint32 control_get_frame_dt_ms (void) { return ctrl_frame_dt_ms; }
 
 void control_cycle_speed_filter (void)
 {
@@ -758,12 +1024,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,cross_state,island_state,limit_reason,lookahead_row,island_direction,frame_dt_ms\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -772,6 +1038,9 @@ void control_log_dump (void)
                (int)log->duty_l, (int)log->duty_r,
                (unsigned)log->hold_ms, (unsigned)log->path_state,
                (unsigned)log->confidence, (unsigned)log->white_rows,
-               (unsigned)log->fault);
+               (unsigned)log->fault, (unsigned)log->cross_state,
+               (unsigned)log->island_state, (unsigned)log->limit_reason,
+               (unsigned)log->lookahead_row, (int)log->island_direction,
+               (unsigned)log->frame_dt_ms);
     }
 }
