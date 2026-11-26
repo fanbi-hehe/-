@@ -1,6 +1,6 @@
 /*********************************************************************************************************************
 * 文件名称          track
-* 功能说明          摄像头赛道识别（灰度图 -> 二值化 -> 左右边线 -> 中线 -> 偏差 / 元素标志）
+* 功能说明          摄像头赛道识别（灰度图 -> 二值化 -> 共享行特征 -> 左右边线 -> 中线 -> 偏差 / 路径状态）
 * 算法说明          见 track.h 头部注释与 视觉处理与赛道识别说明.md
 ********************************************************************************************************************/
 
@@ -42,8 +42,14 @@ uint32 track_frame_stamp_ms     = 0;
 int8  track_whiteout_follow_side = 0;
 uint8 track_whiteout_follow_rows = 0;
 uint32 track_whiteout_follow_ms = 0;
+track_frame_features_t track_frame_features;
+uint8 track_reference_mid[TRACK_H];
+uint8 track_wfol_reject_reason = TRACK_WFOL_NONE;
+uint8 track_far_sample_success = 0;
+uint8 track_near_sample_success = 0;
 
 extern volatile uint32 system_tick_ms;
+static uint32 track_legacy_frame_id = 0;
 static uint8 track_has_valid_path = 0;
 static uint32 track_last_valid_ms = 0;          // last real normal observation
 static uint32 track_last_evidence_ms = 0;        // real observation or fresh single-edge evidence
@@ -59,23 +65,6 @@ uint8 track_near_rows = 0;
 
 //====================================================内部缓存========================================================
 static uint16 track_hist[256];
-static uint8  track_run_st[TRACK_MAX_RUNS];
-static uint8  track_run_en[TRACK_MAX_RUNS];
-
-static uint8 track_row_white_pct (const uint8 *row, uint8 thr)
-{
-    uint8 x;
-    uint16 white = 0;
-
-    for(x = 0; x < TRACK_W; x ++)
-    {
-        if(row[x] >= thr)
-        {
-            white ++;
-        }
-    }
-    return (uint8)((white * 100U) / TRACK_W);
-}
 
 static uint8 track_mid_observed (uint8 y)
 {
@@ -87,10 +76,10 @@ static uint8 track_mid_observed (uint8 y)
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     大津法（Otsu）自动阈值
 // 返回参数     void
-// 备注信息     只统计 ROI 内的灰度直方图, 结果限幅在 [50, 200], 防止全白/全黑时阈值跑到极端;
+// 备注信息     只统计 ROI 内的灰度直方图, 结果限幅在 [TRACK_THR_MIN, TRACK_THR_MAX];
 //              顺带算出 ROI 平均灰度与暗像素占比, 用于过曝判断
 //-------------------------------------------------------------------------------------------------------------------
-static void track_otsu (void)
+static void track_otsu (const uint8 *img)
 {
     uint16 x, y, t;
     uint32 total = 0;
@@ -98,7 +87,6 @@ static void track_otsu (void)
     float  sum = 0.0f, sum_b = 0.0f, w_b = 0.0f, w_f = 0.0f;
     float  m_b, m_f, between, best = -1.0f;
     uint8  best_thr = 100;
-    const uint8 *img = (const uint8 *)mt9v03x_image;
 
     for(t = 0; t < 256; t ++)
     {
@@ -179,28 +167,72 @@ static void track_otsu (void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     把一行切成若干"白段"
-// 参数说明     row             行首地址
-// 参数说明     thr             二值化阈值
-// 返回参数     uint8           白段数量
-// 备注信息     结果放在 track_run_st[] / track_run_en[], 最多 TRACK_MAX_RUNS 段
+// 每行只扫描一次。前 TRACK_MAX_RUNS 段供普通循迹保持 V5.5 行为，统计量覆盖整行。
 //-------------------------------------------------------------------------------------------------------------------
-static uint8 track_row_runs (const uint8 *row, uint8 thr)
+static void track_extract_rows (const uint8 *img, uint8 thr, uint32 frame_id, uint32 now_ms)
 {
-    uint8 x = 0;
-    uint8 n = 0;
+    int16 y;
 
-    while(x < TRACK_W)
+    memset(&track_frame_features, 0, sizeof(track_frame_features));
+    track_frame_features.frame_id = frame_id;
+    track_frame_features.timestamp_ms = now_ms;
+    track_frame_features.threshold = thr;
+
+    for(y = TRACK_ROI_TOP; y < TRACK_H; y ++)
     {
-        while((x < TRACK_W) && (row[x] < thr))      { x ++; }
-        if(x >= TRACK_W)                            { break; }
-        track_run_st[n] = x;
-        while((x < TRACK_W) && (row[x] >= thr))     { x ++; }
-        track_run_en[n] = x - 1;
-        n ++;
-        if(n >= TRACK_MAX_RUNS)                     { break; }
+        const uint8 *row = img + y * TRACK_W;
+        track_row_features_t *feature = &track_frame_features.rows[y];
+        uint8 x = 0;
+        uint8 total = 0;
+
+        feature->leftmost = -1;
+        feature->rightmost = -1;
+        feature->valid = 1;
+
+        while(x < TRACK_W)
+        {
+            uint8 start;
+            uint8 end;
+            uint8 width;
+
+            while((x < TRACK_W) && (row[x] < thr)) { x ++; }
+            if(x >= TRACK_W) { break; }
+            start = x;
+            while((x < TRACK_W) && (row[x] >= thr)) { x ++; }
+            end = x - 1U;
+            width = end - start + 1U;
+
+            if(total < TRACK_MAX_RUNS)
+            {
+                feature->run_start[total] = start;
+                feature->run_end[total] = end;
+                feature->stored_run_count ++;
+            }
+            else
+            {
+                feature->overflow = 1;
+            }
+            total ++;
+
+            if(feature->leftmost < 0) { feature->leftmost = start; }
+            feature->rightmost = end;
+            feature->white_sum += width;
+            if(width > feature->largest_width) { feature->largest_width = width; }
+        }
+
+        feature->total_run_count = total;
+        if(total > 0)
+        {
+            feature->left_touch = (uint8)(feature->leftmost == 0);
+            feature->right_touch = (uint8)(feature->rightmost == (TRACK_W - 1));
+        }
+        if(total > track_frame_features.max_run_count)
+        {
+            track_frame_features.max_run_count = total;
+        }
+        if(feature->overflow) { track_frame_features.overflow_rows ++; }
     }
-    return n;
+    track_frame_features.valid = 1;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -223,8 +255,6 @@ static void track_edges (void)
     int16  last_y = 0;
     int16  slope_l = 0;
     int16  slope_r = 0;
-    uint8  thr = track_threshold;
-    const uint8 *img = (const uint8 *)mt9v03x_image;
 
     for(y = 0; y < TRACK_H; y ++)
     {
@@ -241,8 +271,8 @@ static void track_edges (void)
 
     for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
     {
-        const uint8 *row = img + y * TRACK_W;
-        uint8 run_n = track_row_runs(row, thr);
+        const track_row_features_t *row = &track_frame_features.rows[y];
+        uint8 run_n = row->stored_run_count;
 
         found = 0;
         if(run_n > 0)
@@ -252,7 +282,7 @@ static void track_edges (void)
                 // 底行: 优先取包含图像中心的白段, 没有就取最宽的一段
                 for(i = 0; i < run_n; i ++)
                 {
-                    if((track_run_st[i] <= (TRACK_W / 2)) && (track_run_en[i] >= (TRACK_W / 2)))
+                    if((row->run_start[i] <= (TRACK_W / 2)) && (row->run_end[i] >= (TRACK_W / 2)))
                     {
                         pick  = i;
                         found = 1;
@@ -264,9 +294,9 @@ static void track_edges (void)
                     uint8 widest = 0;
                     for(i = 0; i < run_n; i ++)
                     {
-                        if((track_run_en[i] - track_run_st[i]) >= widest)
+                        if((row->run_end[i] - row->run_start[i]) >= widest)
                         {
-                            widest = track_run_en[i] - track_run_st[i];
+                            widest = row->run_end[i] - row->run_start[i];
                             pick   = i;
                             found  = 1;
                         }
@@ -283,7 +313,7 @@ static void track_edges (void)
                 // 屏幕上看到的就是"规划线突然漂移"。
                 for(i = 0; i < run_n; i ++)
                 {
-                    if(((int16)track_run_st[i] <= prev_mid) && ((int16)track_run_en[i] >= prev_mid))
+                    if(((int16)row->run_start[i] <= prev_mid) && ((int16)row->run_end[i] >= prev_mid))
                     {
                         pick  = i;
                         found = 1;
@@ -296,8 +326,8 @@ static void track_edges (void)
                     // 没有包含中点的白段, 再退回"重叠最多"
                     for(i = 0; i < run_n; i ++)
                     {
-                        int16 a  = (int16)track_run_st[i];
-                        int16 b  = (int16)track_run_en[i];
+                        int16 a  = (int16)row->run_start[i];
+                        int16 b  = (int16)row->run_end[i];
                         int16 ov = ((b < (int16)prev_r) ? b : (int16)prev_r)
                                  - ((a > (int16)prev_l) ? a : (int16)prev_l);
                         if(ov > best_ov)
@@ -316,13 +346,13 @@ static void track_edges (void)
 
         if(found)
         {
-            uint8 l = track_run_st[pick];
-            uint8 r = track_run_en[pick];
+            uint8 l = row->run_start[pick];
+            uint8 r = row->run_end[pick];
             uint8 whiteout_row = 0;
 
-            // Full-width coordinates are only a candidate. Verify actual row pixels too.
+            // Full-width coordinates are only a candidate. Reuse the complete row statistics.
             if((l <= 1) && (r >= (TRACK_W - 2)) &&
-               (track_row_white_pct(row, thr) >= TRACK_WHITEOUT_ROW_PCT))
+               (((uint16)row->white_sum * 100U / TRACK_W) >= TRACK_WHITEOUT_ROW_PCT))
             {
                 found = 0;
                 whiteout_row = 1;
@@ -768,7 +798,7 @@ static uint8 track_single_edge_row (uint8 y, int8 *side)
 }
 
 static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
-                                         int8 *side, uint8 *row_count)
+                                         int8 *side, uint8 *row_count, uint8 *reject_reason)
 {
     int16 y;
     int16 anchor = -1;
@@ -777,6 +807,8 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
     int32 mid_sum = 0;
     int32 y_sum = 0;
     uint8 rows = 0;
+
+    *reject_reason = TRACK_WFOL_NONE;
 
     for(y = 60; y < TRACK_H; y ++)
     {
@@ -796,6 +828,7 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
 
     if(anchor < 0)
     {
+        *reject_reason = TRACK_WFOL_NO_SINGLE_EDGE;
         return 0;
     }
 
@@ -814,6 +847,7 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
 
     if(rows < TRACK_WHITEOUT_FOLLOW_MIN_ROWS)
     {
+        *reject_reason = TRACK_WFOL_NOT_ENOUGH_ROWS;
         return 0;
     }
 
@@ -824,7 +858,7 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
     return 1;
 }
 
-static void track_deviation (void)
+static void track_deviation (uint32 now)
 {
     int16 la = (int16)track_lookahead_row;
     int16 near;
@@ -839,19 +873,27 @@ static void track_deviation (void)
     uint8 edge_follow_valid = 0;
     int8 edge_follow_side = 0;
     uint8 edge_follow_rows = 0;
-    uint32 now = system_tick_ms;
 
     (void)near_hw;
     track_frame_stamp_ms = now;
+    track_wfol_reject_reason = TRACK_WFOL_NONE;
 
     if(la < TRACK_ROI_TOP)        { la = TRACK_ROI_TOP; }
     if(la > (TRACK_H - 1))        { la = TRACK_H - 1; }
     near = la + 25;
     if(near > (TRACK_H - 1))      { near = TRACK_H - 1; }
 
-    if(track_control_valid &&
-       track_sample_mid(la, &far_mid, &hw) &&
-       track_sample_mid(near, &near_mid, &near_hw))
+    track_far_sample_success = 0;
+    track_near_sample_success = 0;
+    if(track_control_valid)
+    {
+        track_far_sample_success = track_sample_mid(la, &far_mid, &hw);
+        if(track_far_sample_success)
+        {
+            track_near_sample_success = track_sample_mid(near, &near_mid, &near_hw);
+        }
+    }
+    if(track_control_valid && track_far_sample_success && track_near_sample_success)
     {
         observation_valid = 1;
         dev = far_mid - (TRACK_W / 2);
@@ -860,6 +902,17 @@ static void track_deviation (void)
         norm = dev * 100 / hw;
         if(norm >  100) { norm =  100; }
         if(norm < -100) { norm = -100; }
+    }
+
+    // 仅增加诊断，不改变任何 WFOL 入口或安全条件。
+    if(0 == observation_valid)
+    {
+        if(0 == track_whiteout_rows) { track_wfol_reject_reason = TRACK_WFOL_NO_WHITEOUT; }
+        else if(track_overexposed) { track_wfol_reject_reason = TRACK_WFOL_OVEREXPOSED; }
+        else if((0 == track_has_valid_path) || (TRACK_PATH_LOST == track_path_state))
+        {
+            track_wfol_reject_reason = TRACK_WFOL_NO_HISTORY_OR_LOST;
+        }
     }
 
     // V5.3: if the ordinary center is unavailable, require fresh evidence from the other side.
@@ -872,7 +925,8 @@ static void track_deviation (void)
         int8 edge_side = 0;
         uint8 edge_rows = 0;
 
-        if(track_sample_whiteout_edge(near, &edge_mid, &edge_y, &edge_side, &edge_rows))
+        if(track_sample_whiteout_edge(near, &edge_mid, &edge_y, &edge_side, &edge_rows,
+                                      &track_wfol_reject_reason))
         {
             int32 offset;
             int16 jump;
@@ -899,6 +953,11 @@ static void track_deviation (void)
                 edge_follow_valid = 1;
                 edge_follow_side = edge_side;
                 edge_follow_rows = edge_rows;
+                track_wfol_reject_reason = TRACK_WFOL_NONE;
+            }
+            else
+            {
+                track_wfol_reject_reason = TRACK_WFOL_DEV_JUMP;
             }
         }
     }
@@ -1040,6 +1099,7 @@ void track_clear (void)
         track_right[i]      = TRACK_W - 1;
         track_mid[i]        = TRACK_W / 2;
         track_mid_fixed[i]  = TRACK_W / 2;
+        track_reference_mid[i] = TRACK_W / 2;
         track_half_width[i] = TRACK_W / 2;
         track_edge_valid[i] = 0;
         track_left_src[i]   = TRACK_EDGE_INVALID;
@@ -1080,11 +1140,37 @@ void track_clear (void)
     track_hold_confidence = 0;
     track_far_rows = 0;
     track_near_rows = 0;
+    track_wfol_reject_reason = TRACK_WFOL_NONE;
+    track_far_sample_success = 0;
+    track_near_sample_success = 0;
+    track_legacy_frame_id = 0;
+    memset(&track_frame_features, 0, sizeof(track_frame_features));
 }
 
-void track_process (void)
+void track_process_frame (const uint8 *image, uint32 frame_id, uint32 now_ms)
 {
-    track_otsu();
+    uint16 y;
+
+    if(NULL == image)
+    {
+        track_path_state = TRACK_PATH_LOST;
+        track_path_confidence = 0;
+        track_control_valid = 0;
+        track_lost_flag = 1;
+        track_dev = 0;
+        track_dev_norm = 0;
+        track_trend = 0;
+        track_frame_features.valid = 0;
+        return;
+    }
+
+    // 保存上一帧稳定参考，保持 V5.4 环岛观察的时间语义。
+    for(y = 0; y < TRACK_H; y ++)
+    {
+        track_reference_mid[y] = track_mid_fixed[y];
+    }
+
+    track_otsu(image);
 
     // 手动阈值优先(串口 k/l 调), 0 表示用大津法
     if(0 != track_thr_manual)
@@ -1092,12 +1178,11 @@ void track_process (void)
         track_threshold = track_thr_manual;
     }
 
-    // 过曝: 画面整体很亮 + 阈值顶到上限 + 白区外面已经没有暗像素
-    // 宽直道也会占满画面大部分, 但它保留着边界, 不会同时满足这三条
     track_overexposed = (uint8)((track_mean >= TRACK_OVER_MEAN) &&
                                 (track_threshold >= TRACK_OVER_THR) &&
                                 (track_dark_pct < TRACK_OVER_DARK_PCT));
 
+    track_extract_rows(image, track_threshold, frame_id, now_ms);
     track_edges();
     track_complete();
     track_limit_slew();
@@ -1105,7 +1190,13 @@ void track_process (void)
     track_resample();
     track_count_lost();
     track_detect_narrow();
-    track_deviation();
+    track_deviation(now_ms);
+}
+
+void track_process (void)
+{
+    track_legacy_frame_id ++;
+    track_process_frame((const uint8 *)mt9v03x_image, track_legacy_frame_id, system_tick_ms);
 }
 
 //-------------------------------------------------------------------------------------------------------------------

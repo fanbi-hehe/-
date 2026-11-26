@@ -1,6 +1,7 @@
 # TASKING / AURIX Development Studio 构建产物（Debug 目录约 66 MB，必须排除）
 Debug/
 Release/
+tests/host/build/
 *.o
 *.obj
 *.elf

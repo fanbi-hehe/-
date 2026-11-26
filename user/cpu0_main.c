@@ -39,6 +39,7 @@
 #include "code/control.h"
 #include "code/element.h"
 #include "IfxStm.h"
+#include <string.h>
 #pragma section all "cpu0_dsram"
 // Legacy comment omitted after encoding cleanup.
 
@@ -76,8 +77,15 @@ static uint32 vision_fps        = 0;                                // Legacy co
 static uint32 vision_frame_acc  = 0;                                // Legacy comment omitted after encoding cleanup.
 static uint32 vision_last_tick  = 0;                                // Legacy comment omitted after encoding cleanup.
 static uint8  control_last_state = 0xFF;
+IFX_ALIGN(4) static uint8 vision_image[TRACK_H][TRACK_W];
+static uint32 vision_copy_us = 0;
 static uint32 vision_track_us = 0;
 static uint32 vision_track_us_max = 0;
+static uint32 vision_element_us = 0;
+static uint32 vision_control_us = 0;
+static uint32 vision_total_us = 0;
+static uint32 vision_total_us_max = 0;
+static uint32 vision_backlog_events = 0;
 
 static uint32 vision_ticks_to_us(uint32 ticks)
 {
@@ -118,7 +126,7 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 7=ext 8=ff 9=plan Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=shadow 7=ext 8=ff 9=plan Z=log\r\n");
 
     while (TRUE)
     {
@@ -292,12 +300,16 @@ int core0_main(void)
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
-                printf("LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu\r\n",
+                printf("LA=%u auto=%u limit=%u dt=%lu track_us=%lu max=%lu\r\n",
                        (unsigned)track_lookahead_row,
                        (unsigned)control_get_auto_lookahead(),
                        (unsigned)control_get_limit_reason(),
                        (unsigned long)control_get_frame_dt_ms(),
                        (unsigned long)vision_track_us, (unsigned long)vision_track_us_max);
+                printf("timing copy=%lu elem=%lu ctrl=%lu total=%lu total_max=%lu backlog=%lu\r\n",
+                       (unsigned long)vision_copy_us, (unsigned long)vision_element_us,
+                       (unsigned long)vision_control_us, (unsigned long)vision_total_us,
+                       (unsigned long)vision_total_us_max, (unsigned long)vision_backlog_events);
             }
             else if(ch == '[')
             {
@@ -313,6 +325,30 @@ int core0_main(void)
             {
                 control_toggle_auto_lookahead();
                 printf("autoLA=%u (RUN ignored)\r\n", (unsigned)control_get_auto_lookahead());
+            }
+            else if(ch == '4')
+            {
+                printf("shadow C=%u/%u conf=%u wide=%u band=%u ratio=%u ext=%d/%d rejectW=%u rejectO=%u\r\n",
+                       (unsigned)element_observation.cross_present,
+                       (unsigned)element_observation.cross_state,
+                       (unsigned)element_observation.cross_confidence,
+                       (unsigned)element_observation.cross_rows,
+                       (unsigned)element_observation.cross_band_rows,
+                       (unsigned)element_observation.cross_ratio_max,
+                       (int)element_observation.cross_left_extend,
+                       (int)element_observation.cross_right_extend,
+                       (unsigned)element_observation.cross_reject_whiteout_rows,
+                       (unsigned)element_observation.cross_reject_overflow_rows);
+                printf("shadow I=%u/%u conf=%u dir=%d rows=%u span=%u gap=%u outer=%u rejectO=%u\r\n",
+                       (unsigned)element_observation.island_present,
+                       (unsigned)element_observation.island_state,
+                       (unsigned)element_observation.island_confidence,
+                       (int)element_observation.island_direction,
+                       (unsigned)element_observation.island_rows,
+                       (unsigned)element_observation.island_span,
+                       (unsigned)element_observation.island_gap_avg,
+                       (unsigned)element_observation.island_outer_avg,
+                       (unsigned)element_observation.island_reject_overflow_rows);
             }
             else if(ch == '7')
             {
@@ -399,7 +435,7 @@ int core0_main(void)
                         {
                             for(xx = x0; xx < x1; xx ++)
                             {
-                                sum += mt9v03x_image[yy][xx];
+                                sum += vision_image[yy][xx];
                                 cnt ++;
                             }
                         }
@@ -451,28 +487,50 @@ int core0_main(void)
                        (int)control_get_speed_l_x10(), (int)control_get_speed_r_x10(),
                        (int)control_get_duty_l(), (int)control_get_duty_r(),
                        (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
+                printf("wfol_reject=%u far_ok=%u near_ok=%u max_runs=%u overflow_rows=%u feature_frame=%lu\r\n",
+                       (unsigned)track_wfol_reject_reason,
+                       (unsigned)track_far_sample_success, (unsigned)track_near_sample_success,
+                       (unsigned)track_frame_features.max_run_count,
+                       (unsigned)track_frame_features.overflow_rows,
+                       (unsigned long)track_frame_features.frame_id);
             }
         }
 
         if(mt9v03x_finish_flag)
         {
-            uint32 perf_start = IfxStm_getLower(&MODULE_STM0);
-            uint32 perf_ticks;
+            uint32 total_start = IfxStm_getLower(&MODULE_STM0);
+            uint32 phase_start;
+            uint32 phase_ticks;
+            uint32 now_ms;
 
+            // DMA 在下次 VSYNC 后可能重写原图；短临界区只负责取得稳定副本。
+            interrupt_global_disable();
+            memcpy(vision_image, mt9v03x_image, sizeof(vision_image));
             mt9v03x_finish_flag = 0;
-            vision_frame     ++;
-            vision_frame_acc ++;
+            vision_frame++;
+            vision_frame_acc++;
+            interrupt_global_enable(0);
+            vision_copy_us = vision_ticks_to_us(IfxStm_getLower(&MODULE_STM0) - total_start);
 
             control_notify_frame();
-            track_process();
-            element_update(vision_frame, system_tick_ms, (CTRL_RUN == control_get_state()));
-            perf_ticks = IfxStm_getLower(&MODULE_STM0) - perf_start;
-            vision_track_us = vision_ticks_to_us(perf_ticks);
-            if(vision_track_us > vision_track_us_max)
-            {
-                vision_track_us_max = vision_track_us;
-            }
+            now_ms = system_tick_ms;
+
+            phase_start = IfxStm_getLower(&MODULE_STM0);
+            track_process_frame(&vision_image[0][0], vision_frame, now_ms);
+            phase_ticks = IfxStm_getLower(&MODULE_STM0) - phase_start;
+            vision_track_us = vision_ticks_to_us(phase_ticks);
+            if(vision_track_us > vision_track_us_max) { vision_track_us_max = vision_track_us; }
+
+            phase_start = IfxStm_getLower(&MODULE_STM0);
+            element_update(vision_frame, now_ms, (CTRL_RUN == control_get_state()));
+            vision_element_us = vision_ticks_to_us(IfxStm_getLower(&MODULE_STM0) - phase_start);
+
+            phase_start = IfxStm_getLower(&MODULE_STM0);
             control_vision_update();
+            vision_control_us = vision_ticks_to_us(IfxStm_getLower(&MODULE_STM0) - phase_start);
+            vision_total_us = vision_ticks_to_us(IfxStm_getLower(&MODULE_STM0) - total_start);
+            if(vision_total_us > vision_total_us_max) { vision_total_us_max = vision_total_us; }
+            if(mt9v03x_finish_flag) { vision_backlog_events++; }
 
 #if TRACK_VIEW_ON_CPU1
             track_view_publish_frame(vision_frame, vision_fps);

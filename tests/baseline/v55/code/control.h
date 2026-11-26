@@ -1,0 +1,172 @@
+#ifndef _CONTROL_H_
+#define _CONTROL_H_
+
+#include "zf_common_headfile.h"
+#include "code/motor_encoder.h"
+#include "code/track.h"
+
+// Gitee baseline hardware mapping is retained.
+#define CTRL_LEFT_WHEEL         (MOTOR_1)
+#define CTRL_RIGHT_WHEEL        (MOTOR_2)
+#define CTRL_LEFT_ENC_DIR       (-1)
+#define CTRL_RIGHT_ENC_DIR      (+1)
+#define CTRL_LEFT_MOTOR_SIGN    (+1)
+#define CTRL_RIGHT_MOTOR_SIGN   (+1)
+
+#define CTRL_SPEED_FULL         (120)
+#define CTRL_SPEED_LIMIT_PCT    (20)
+#define CTRL_SPEED_LIMIT        ((int16)((int32)CTRL_SPEED_FULL * CTRL_SPEED_LIMIT_PCT / 100))
+#define CTRL_EXTENDED_SPEED_LIMIT   (60)
+#define CTRL_EXTENDED_SPEED_DEFAULT (0)
+#define CTRL_FF_LUT_DEFAULT         (0)
+#define CTRL_SPEED_PLANNER_DEFAULT  (0)
+
+// 20 ms incremental PI. Floating conversion keeps the same units and formula.
+#define CTRL_SPEED_KP           (9.0f)
+#define CTRL_SPEED_KI           (4.0f)
+#define CTRL_SPEED_FF           (160.0f)
+#define CTRL_SPEED_TRIM_MAX     (4000.0f)
+#define CTRL_DUTY_MAX           (PWM_DUTY_MAX)
+
+#define CTRL_STEER_SIGN         (+1)
+#define CTRL_DEV_KP_DEFAULT     (0.0025f)
+#define CTRL_TREND_KP_DEFAULT   (0.0008f)
+#define CTRL_TREND_FF_DEFAULT   (0.0006f)
+#define CTRL_FILTER_ALPHA       (0.50f)
+#define CTRL_TURN_RATIO_MAX     (0.30f)
+#define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
+#define CTRL_FRAME_REF_MS         (20.0f)
+#define CTRL_FRAME_DT_MAX_MS      (40U)
+#define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
+#define CTRL_LA_CHANGE_MIN_MS       (200U)
+#define CTRL_LIMIT_NONE             (0)
+#define CTRL_LIMIT_OUTER_WHEEL      (1)
+#define CTRL_LIMIT_RECOVERY         (2)
+#define CTRL_LIMIT_WHITEOUT         (3)
+#define CTRL_LIMIT_CURVE            (4)
+
+#define CTRL_BASE_DEFAULT       (14)
+#define CTRL_BASE_MAX           (120)
+#define CTRL_RAMP               (2.0f)
+#define CTRL_WHITEOUT_MIN_SCALE (0.70f)
+#define CTRL_WHITEOUT_FOLLOW_SCALE (0.70f)
+#define CTRL_RECOVERY_SCALE     (0.85f)
+
+#define CTRL_VISION_TIMEOUT_MS  (60U)
+#define CTRL_STALL_DUTY         (9500)
+#define CTRL_STALL_SPEED        (6.0f)
+#define CTRL_STALL_MS           (400U)
+#define CTRL_REVERSE_DUTY       (8500)
+#define CTRL_REVERSE_SPEED      (6.0f)
+#define CTRL_REVERSE_MS         (300U)
+#define CTRL_FAULT_BRAKE_MS     (100U)
+
+#define CTRL_CAL_DUTY           (2000)
+#define CTRL_CAL_MS             (300)
+#define CTRL_RUN_TIME_MS        (0)          // 0 = disabled, retained from baseline
+#define CTRL_KEY_START_EN       (1)
+
+#define CTRL_SPEED_EMA_ALPHA    (0.40f)
+#define CTRL_LOG_SIZE           (128)
+#define VISION_UART_DEBUG       (0)
+
+typedef enum
+{
+    CTRL_IDLE = 0,
+    CTRL_RUN,
+    CTRL_FAULT,
+    CTRL_CALIB
+} control_state_enum;
+
+typedef enum
+{
+    CTRL_FAULT_NONE = 0,
+    CTRL_FAULT_VISION_TIMEOUT,
+    CTRL_FAULT_STALL_LEFT,
+    CTRL_FAULT_STALL_RIGHT,
+    CTRL_FAULT_ENCODER_REVERSE,
+    CTRL_FAULT_ESTOP
+} ctrl_fault_enum;
+
+typedef enum
+{
+    CTRL_SPEED_FILTER_RAW = 0,
+    CTRL_SPEED_FILTER_AVG3,
+    CTRL_SPEED_FILTER_AVG5,
+    CTRL_SPEED_FILTER_EMA,
+    CTRL_SPEED_FILTER_MODE_NUM
+} ctrl_speed_filter_enum;
+
+void  control_init(void);
+void  control_task(void);                    // 20 ms PIT
+void  control_vision_update(void);           // once per processed frame
+void  control_notify_frame(void);            // once per completed camera frame
+void  control_start(void);
+void  control_stop(void);
+void  control_clear_fault(void);
+void  control_emergency(void);
+uint8 control_get_fault(void);
+uint8 control_take_fault_event(void);
+void  control_calibrate(void);               // baseline lifted-wheel direction calibration
+
+void  control_set_base_cmd(int16 base);
+int16 control_get_base_cmd(void);
+void  control_toggle_steer_sign(void);
+int8  control_get_steer_sign(void);
+
+void  control_adjust_dev_kp(int16 dir);
+void  control_adjust_trend_kp(int16 dir);
+void  control_adjust_trend_ff(int16 dir);
+void  control_adjust_ratio_slew(int16 dir);
+void  control_adjust_lookahead(int16 dir);
+void  control_toggle_auto_lookahead(void);
+uint8 control_get_auto_lookahead(void);
+void  control_toggle_extended_speed(void);
+uint8 control_get_extended_speed(void);
+int16 control_get_speed_limit(void);
+void  control_toggle_ff_lut(void);
+uint8 control_get_ff_lut(void);
+void  control_toggle_speed_planner(void);
+uint8 control_get_speed_planner(void);
+uint8 control_get_limit_reason(void);
+uint32 control_get_frame_dt_ms(void);
+int16 control_get_dev_kp_x10000(void);
+int16 control_get_trend_kp_x10000(void);
+int16 control_get_trend_ff_x10000(void);
+int16 control_get_ratio_slew_milli(void);
+
+void  control_cycle_speed_filter(void);
+uint8 control_get_speed_filter(void);
+int16 control_get_raw_speed_l(void);
+int16 control_get_raw_speed_r(void);
+
+void  control_log_reset(void);
+void  control_log_dump(void);
+uint16 control_log_count(void);
+
+uint8 control_get_state(void);
+int16 control_get_base(void);
+int16 control_get_base_out(void);
+int16 control_get_steer(void);               // display only: rounded current differential
+int16 control_get_turn_milli(void);
+int16 control_get_target_l_x10(void);
+int16 control_get_target_r_x10(void);
+int16 control_get_speed_l(void);
+int16 control_get_speed_r(void);
+int16 control_get_speed_l_x10(void);
+int16 control_get_speed_r_x10(void);
+int16 control_get_duty_l(void);
+int16 control_get_duty_r(void);
+int16 control_get_pid_out_l(void);
+int16 control_get_pid_out_r(void);
+int8  control_get_enc_dir_l(void);
+int8  control_get_enc_dir_r(void);
+int16 control_get_run_left_s(void);
+uint8 control_take_run_done(void);
+
+void  control_set_speed_pid(float kp, float ki, float ff);
+int16 control_get_speed_kp_x100(void);
+int16 control_get_speed_ki_x100(void);
+int16 control_get_speed_ff_x100(void);
+
+#endif
