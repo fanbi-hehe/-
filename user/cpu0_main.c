@@ -303,14 +303,25 @@ int core0_main(void)
                        (unsigned)control_get_limit_reason(),
                        (unsigned long)control_get_frame_dt_ms(),
                        (unsigned long)vision_track_us, (unsigned long)vision_track_us_max);
-                printf("enable C=%u I=%u force=%d active=%u/%u dist=%ld exit=%u inner=%u\r\n",
+                printf("enable C=%u I=%u force=%d active=%u/%u dist=%ld exit=%u inner=%u outer=%u gd=%d gt=%d\r\n",
                        (unsigned)element_get_cross_enabled(), (unsigned)element_get_island_enabled(),
                        (int)element_get_forced_island_direction(),
                        (unsigned)element_observation.active_type,
                        (unsigned)element_observation.active_state,
                        (long)element_observation.active_distance,
                        (unsigned)element_observation.exit_reason,
-                       (unsigned)element_observation.island_inner_rows);
+                       (unsigned)element_observation.island_inner_rows,
+                       (unsigned)element_observation.island_outer_rows,
+                       (int)element_guidance.dev, (int)element_guidance.trend);
+                printf("cross_feat wide=%u band=%u span=%u ratio=%u ext=%d/%d rows=%d/%d\r\n",
+                       (unsigned)track_element_features.cross_rows,
+                       (unsigned)track_element_features.cross_band_rows,
+                       (unsigned)track_element_features.cross_span,
+                       (unsigned)track_element_features.cross_ratio_max,
+                       (int)track_element_features.cross_left_extend,
+                       (int)track_element_features.cross_right_extend,
+                       (int)track_element_features.cross_top,
+                       (int)track_element_features.cross_bottom);
             }
             else if(ch == '[')
             {

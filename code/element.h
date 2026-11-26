@@ -6,33 +6,39 @@
 /* Active guidance is compiled in but disabled until real shadow frames are checked. */
 #define ELEMENT_CROSS_ACTIVE_DEFAULT   (0)
 #define ELEMENT_ISLAND_ACTIVE_DEFAULT  (0)
-#define ELEMENT_CROSS_CONFIRM_MS        (60U)
+#define ELEMENT_CROSS_CONFIRM_MS        (80U)
 #define ELEMENT_ISLAND_CONFIRM_MS       (80U)
 #define ELEMENT_CANDIDATE_LOSS_MS       (120U)
-#define ELEMENT_COOLDOWN_MS             (500U)
+#define ELEMENT_COOLDOWN_MS             (1500U)
 
-#define ELEMENT_CROSS_APPROACH_MAX_MS   (1500U)
-#define ELEMENT_CROSS_TRAVERSE_MAX_MS   (1200U)
-#define ELEMENT_CROSS_TRAVERSE_MAX_CNT  (1600)
-#define ELEMENT_CROSS_EXIT_MIN_MS       (120U)
-#define ELEMENT_CROSS_EXIT_MIN_CNT      (40)
+#define ELEMENT_CROSS_APPROACH_MS       (160U)
+#define ELEMENT_CROSS_TRAVERSE_MAX_MS   (1800U)
+#define ELEMENT_CROSS_TRAVERSE_MAX_CNT  (2200)
+#define ELEMENT_CROSS_EXIT_MIN_MS       (600U)
+#define ELEMENT_CROSS_EXIT_MIN_CNT      (1000)
+#define ELEMENT_CROSS_EXIT_GAP_MS       (100U)
+#define ELEMENT_CROSS_EXIT_STABLE_MS    (150U)
 #define ELEMENT_CROSS_EXIT_BLEND_MS     (200U)
-#define ELEMENT_CROSS_APPROACH_LIMIT    (16)
-#define ELEMENT_CROSS_TRAVERSE_LIMIT    (16)
+#define ELEMENT_CROSS_EXIT_ABORT_MS     (500U)
+#define ELEMENT_CROSS_COOLDOWN_MS       (2500U)
+#define ELEMENT_CROSS_APPROACH_LIMIT    (12)
+#define ELEMENT_CROSS_TRAVERSE_LIMIT    (12)
 
 #define ELEMENT_ISLAND_APPROACH_MS      (100U)
 #define ELEMENT_ISLAND_APPROACH_MAX_MS  (1200U)
 #define ELEMENT_ISLAND_ENTER_MIN_MS     (180U)
 #define ELEMENT_ISLAND_ENTER_MIN_CNT    (80)
-#define ELEMENT_ISLAND_CIRCLE_MIN_MS    (600U)
-#define ELEMENT_ISLAND_CIRCLE_MIN_CNT   (300)
-#define ELEMENT_ISLAND_MAX_MS           (3000U)
-#define ELEMENT_ISLAND_MAX_CNT          (2400)
-#define ELEMENT_ISLAND_INNER_LOSS_MS    (150U)
-#define ELEMENT_ISLAND_INNER_LOSS_CNT   (180)
+#define ELEMENT_ISLAND_CIRCLE_MIN_MS    (2500U)
+#define ELEMENT_ISLAND_CIRCLE_MIN_CNT   (1800)
+#define ELEMENT_ISLAND_MAX_MS           (12000U)
+#define ELEMENT_ISLAND_MAX_CNT          (6000)
+#define ELEMENT_ISLAND_INNER_LOSS_MS    (350U)  /* no usable edge on either side */
+#define ELEMENT_ISLAND_INNER_LOSS_CNT   (300)
+#define ELEMENT_ISLAND_OUTER_LIMIT      (8)     /* degraded outer-only/blind speed */
 #define ELEMENT_ISLAND_EXIT_GAP_MS      (200U)
 #define ELEMENT_ISLAND_EXIT_STABLE_MS   (120U)
 #define ELEMENT_ISLAND_EXIT_BLEND_MS    (240U)
+#define ELEMENT_ISLAND_EXIT_ABORT_MS    (500U)  /* no recovered path: hold, then stop; never re-circle */
 #define ELEMENT_ISLAND_APPROACH_LIMIT   (12)
 #define ELEMENT_ISLAND_ENTER_LIMIT      (10)
 #define ELEMENT_ISLAND_CIRCLE_LIMIT     (12)
@@ -121,6 +127,7 @@ typedef struct
     int32 active_distance;
     uint8 exit_reason;
     uint8 island_inner_rows;
+    uint8 island_outer_rows;
 } element_observation_t;
 
 extern element_observation_t element_observation;

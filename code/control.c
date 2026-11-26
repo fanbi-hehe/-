@@ -38,6 +38,7 @@ static float ctrl_ratio_slew = CTRL_RATIO_SLEW_DEFAULT;
 static float ctrl_target_l_f = 0.0f;
 static float ctrl_target_r_f = 0.0f;
 static uint8 ctrl_last_path_state = TRACK_PATH_LOST;
+static uint8 ctrl_last_element_path = 0;
 
 static float ctrl_kp_cmd = CTRL_SPEED_KP;
 static float ctrl_ki_cmd = CTRL_SPEED_KI;
@@ -107,6 +108,14 @@ typedef struct
     uint8 lookahead_row;
     int8 island_direction;
     uint8 frame_dt_ms;
+    int16 guide_dev;
+    int16 guide_trend;
+    uint16 element_distance;
+    uint8 active_type;
+    uint8 active_state;
+    uint8 exit_reason;
+    uint8 island_inner_rows;
+    uint8 island_outer_rows;
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -245,6 +254,18 @@ static void ctrl_log_write (void)
     ctrl_log[i].lookahead_row = track_lookahead_row;
     ctrl_log[i].island_direction = element_observation.island_direction;
     ctrl_log[i].frame_dt_ms = (ctrl_frame_dt_ms > 255U) ? 255U : (uint8)ctrl_frame_dt_ms;
+    ctrl_log[i].guide_dev = (element_guidance.active && element_guidance.path_valid) ?
+                            element_guidance.dev : track_dev;
+    ctrl_log[i].guide_trend = (element_guidance.active && element_guidance.path_valid) ?
+                              element_guidance.trend : track_trend;
+    ctrl_log[i].element_distance = (element_observation.active_distance > 65535) ? 65535U :
+                                   ((element_observation.active_distance < 0) ? 0U :
+                                    (uint16)element_observation.active_distance);
+    ctrl_log[i].active_type = element_observation.active_type;
+    ctrl_log[i].active_state = element_observation.active_state;
+    ctrl_log[i].exit_reason = element_observation.exit_reason;
+    ctrl_log[i].island_inner_rows = element_observation.island_inner_rows;
+    ctrl_log[i].island_outer_rows = element_observation.island_outer_rows;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -619,6 +640,7 @@ void control_vision_update (void)
         ctrl_turn_ratio = 0.0f;
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
+        ctrl_last_element_path = 0;
         return;
     }
 
@@ -631,6 +653,7 @@ void control_vision_update (void)
         ctrl_trend_f = 0.0f;
         ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT_ABORT;
         ctrl_last_path_state = track_path_state;
+        ctrl_last_element_path = 0;
         return;
     }
 
@@ -644,6 +667,13 @@ void control_vision_update (void)
         path_state = TRACK_PATH_NORMAL;
         dev_sample = element_guidance.dev;
         trend_sample = element_guidance.trend;
+    }
+
+    if(ctrl_last_element_path && (0 == element_path))
+    {
+        /* Drop virtual-path history, but keep ratio slew for a smooth release. */
+        ctrl_dev_f = (float)dev_sample;
+        ctrl_trend_f = (float)trend_sample;
     }
 
     if((TRACK_PATH_HOLD == path_state) && (TRACK_PATH_HOLD != ctrl_last_path_state))
@@ -661,7 +691,7 @@ void control_vision_update (void)
             if(element_path)
             {
                 target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
-                                ctrl_trend_ff * (float)trend_sample) * ctrl_steer_sign;
+                                ctrl_trend_ff * ctrl_trend_f) * ctrl_steer_sign;
             }
             else
             {
@@ -725,6 +755,7 @@ void control_vision_update (void)
     if(element_path) { ctrl_hold_ratio = ctrl_turn_ratio; }
     ctrl_auto_lookahead_update(now);
     ctrl_last_path_state = path_state;
+    ctrl_last_element_path = element_path;
 }
 
 void control_task (void)
@@ -1024,12 +1055,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,cross_state,island_state,limit_reason,lookahead_row,island_direction,frame_dt_ms\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,cross_state,island_state,limit_reason,lookahead_row,island_direction,frame_dt_ms,guide_dev,guide_trend,active_type,active_state,exit_reason,island_inner_rows,island_outer_rows,element_distance\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%d,%d,%u,%u,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1041,6 +1072,10 @@ void control_log_dump (void)
                (unsigned)log->fault, (unsigned)log->cross_state,
                (unsigned)log->island_state, (unsigned)log->limit_reason,
                (unsigned)log->lookahead_row, (int)log->island_direction,
-               (unsigned)log->frame_dt_ms);
+               (unsigned)log->frame_dt_ms,
+               (int)log->guide_dev, (int)log->guide_trend,
+               (unsigned)log->active_type, (unsigned)log->active_state,
+               (unsigned)log->exit_reason, (unsigned)log->island_inner_rows,
+               (unsigned)log->island_outer_rows, (unsigned)log->element_distance);
     }
 }

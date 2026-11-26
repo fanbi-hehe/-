@@ -27,7 +27,7 @@
 #define TRACK_UNIFORM_NUM       (20)                    // 中线均匀化后的采样点数
 
 //====================================================2. 参数==========================================================
-#define TRACK_LOOKAHEAD_ROW     (60)                    // 默认前瞻行, 越小看近处、越大看远处（低机位太远只剩细缝, 噪声大）
+#define TRACK_LOOKAHEAD_ROW     (60)                    // 默认前瞻行, 行号越小看得越远
 #define TRACK_LOOKAHEAD_MIN     (45)                    // 动态前瞻行的下限
 #define TRACK_LOOKAHEAD_MAX     (95)                    // 动态前瞻行的上限
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
@@ -36,8 +36,18 @@
 #define TRACK_BREAK_TOL         (30)                    // 与上一行白段重叠小于 -30 像素判为断线
 #define TRACK_SLOPE_LIMIT       (3)                     // 单行边线斜率限幅, 防止断线外推跑飞
 #define TRACK_LOST_ROWS         (5)                     // 前瞻行以下有效行少于此数判为丢线
-#define TRACK_CROSS_RATIO       (130)                   // 十字: 行宽比下方 20 行宽出 30% 以上（透视下正常应越来越窄）
-#define TRACK_CROSS_ROWS        (20)
+#define TRACK_CROSS_RATIO       (115)                   // 十字横向白带总跨度 / 入路口前赛道宽度
+#define TRACK_CROSS_ROWS        (6)                     // 双侧展宽累计行数
+#define TRACK_CROSS_BAND_ROWS   (3)                     // 连续横向白带行数
+#define TRACK_CROSS_EXTEND      (8)                    // 左右各自相对入口赛道扩出的像素
+#define TRACK_CROSS_WIDE_ADD    (10)                    // 横向跨度至少比入口宽度多出的像素
+#define TRACK_CROSS_COVER       (70)                    // 横向跨度内有效白区占比，排除分离白块
+#define TRACK_CROSS_MIN_RUN     (5)                     // 原始白段最短像素，过滤孤立噪点
+#define TRACK_CROSS_NEAR_ROWS   (3)                     // 近端双边有效行数
+#define TRACK_CROSS_REF_MAX_AGE (500U)
+#define TRACK_CROSS_REF_TOP     (60)
+#define TRACK_CROSS_REF_BOTTOM  (80)
+#define TRACK_CROSS_REF_WIDTH_MAX (180)                 // 低机位近端参考允许的最大宽度
 #define TRACK_ISLAND_MIN_ROWS   (3)
 #define TRACK_ISLAND_DIR_VOTES  (2)                    // 十字: 这样的行数多于此值
 #define TRACK_OBSTACLE_PCT      (60)                    // 窄道: 行宽小于下方参考行的 60%
@@ -115,7 +125,10 @@ typedef struct
     uint8  cross_span;
     int16  cross_top;
     int16  cross_bottom;
-    uint16 cross_ratio_max;       // width/reference_width * 100
+    uint16 cross_ratio_max;       // horizontal span/reference_width * 100
+    uint8  cross_band_rows;       // longest continuous transverse white band
+    int16  cross_left_extend;     // expansion beyond the saved entry corridor
+    int16  cross_right_extend;
     uint8  island_rows;
     uint8  island_span;
     int16  island_top;

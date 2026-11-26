@@ -69,7 +69,7 @@
 #define CTRL_KEY_START_EN       (1)
 
 #define CTRL_SPEED_EMA_ALPHA    (0.40f)
-#define CTRL_LOG_SIZE           (128)
+#define CTRL_LOG_SIZE           (512)       // 10.24 s at 20 ms; extended element diagnostics included
 #define VISION_UART_DEBUG       (0)
 
 typedef enum

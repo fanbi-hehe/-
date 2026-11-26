@@ -47,8 +47,12 @@ def check_feature_pipeline():
             'Island must not use the old self-contradictory midpoint condition')
     require('dir_votes' in island and 'island_direction' in island,
             'Island direction voting is missing')
-    require('cross_ratio_max' in track and 'cross_span' in track,
-            'Cross geometric features are missing')
+    require('left_main' in island and 'right_main' in island and 'gap_center' in island,
+            'Side-island geometry relative to the incoming straight is missing')
+    require('cross_ratio_max' in track and 'cross_span' in track and
+            'cross_band_rows' in track and 'cross_left_extend' in track and
+            'track_detect_cross' in track,
+            'Cross transverse-band and dual-side expansion features are missing')
     require('ELEMENT_CROSS_CONFIRM_MS' in element and 'ELEMENT_ISLAND_CONFIRM_MS' in element,
             'Multi-frame confirmation is missing')
     require('motor_set_duty' not in element and 'motor_brake' not in element,
@@ -83,19 +87,16 @@ def check_active_cross():
             'Ordinary raw-trend feedforward must remain intact')
 
     entry_dev, entry_trend = 20.0, 10.0
-    progress = 0.25
-    traverse_dev = entry_dev * (1.0 - progress)
-    traverse_trend = entry_trend * (1.0 - progress)
-    require(traverse_dev == 15.0 and traverse_trend == 7.5,
-            'Cross traverse must converge rather than freeze a fixed steering command')
+    traverse_dev = entry_dev
+    traverse_trend = entry_trend
+    require(traverse_dev == 20.0 and traverse_trend == 10.0,
+            'Cross traverse must hold the uncontaminated entry reference')
     exit_dev = traverse_dev + (5.0 - traverse_dev) * 0.5
-    require(exit_dev == 10.0, 'Cross exit must blend toward measured geometry')
-    print('PASS: cross entry snapshot, convergent traverse, measured exit blend and abort path')
+    require(exit_dev == 12.5, 'Cross exit must blend toward measured geometry')
+    print('PASS: cross entry snapshot, held traverse, measured exit blend and abort path')
 
 
-def island_target(direction, left, right, halfwidth, both=False):
-    if both:
-        return (left + right) // 2
+def island_target(direction, left, right, halfwidth):
     return left + halfwidth if direction > 0 else right - halfwidth
 
 
@@ -105,21 +106,19 @@ def check_active_island():
     require('#define ELEMENT_ISLAND_ACTIVE_DEFAULT  (0)' in header,
             'Island active guidance must default off')
     for token in ('ELEMENT_ISLAND_APPROACH', 'ELEMENT_ISLAND_ENTER', 'ELEMENT_ISLAND_CIRCLE',
-                  'ELEMENT_ISLAND_EXIT', 'element_path_mid', 'last_inner_ms',
-                  'last_inner_distance', 'ELEMENT_ISLAND_INNER_LOSS_MS',
+                  'ELEMENT_ISLAND_EXIT', 'element_path_mid', 'last_evidence_ms',
+                  'last_evidence_distance', 'ELEMENT_ISLAND_INNER_LOSS_MS',
                   'ELEMENT_ISLAND_INNER_LOSS_CNT', 'circle_start_distance'):
         require(token in element, 'Missing island active feature: ' + token)
-    require('(int16)track_left[y] + element_island.halfwidth[y]' in element,
-            'Right island must offset from the left inner edge')
     require('(int16)track_right[y] - element_island.halfwidth[y]' in element,
             'Left island must offset from the right inner edge')
+    require('(int16)track_left[y] + element_island.halfwidth[y]' in element,
+            'Right island must offset from the left inner edge')
     right = island_target(+1, 20, 167, 40)
     left = island_target(-1, 20, 167, 40)
     require(right == 60 and left == 127 and right + left == 187,
             'Left/right island paths are not mirrored around the image')
-    require(island_target(+1, 40, 120, 40, both=True) == 80,
-            'Reliable two-edge rows must use the measured road center')
-    print('PASS: mirrored island paths, real two-edge center and inner-loss budgets')
+    print('PASS: side-island inner-edge paths and bounded evidence-loss budgets')
 
 
 def candidate_model(confirm_ms, present_times, loss_ms=120):
@@ -144,8 +143,8 @@ def candidate_model(confirm_ms, present_times, loss_ms=120):
 
 
 def check_temporal_model():
-    state, confirmed, _ = candidate_model(60, [(0, 1), (20, 1), (40, 1), (60, 1)])
-    require(state == 2 and confirmed == 60, 'Cross 60 ms confirmation model failed')
+    state, confirmed, _ = candidate_model(80, [(0, 1), (20, 1), (40, 1), (60, 1), (80, 1)])
+    require(state == 2 and confirmed == 80, 'Cross 80 ms confirmation model failed')
     state, confirmed, _ = candidate_model(80, [(0, 1), (20, 1), (40, 1), (60, 1), (80, 1)])
     require(state == 2 and confirmed == 80, 'Island 80 ms confirmation model failed')
     state, _, last_seen = candidate_model(60, [(0, 1), (60, 1), (100, 0), (220, 0), (221, 0)])

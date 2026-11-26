@@ -65,6 +65,12 @@ static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
 static uint8  track_run_en[TRACK_MAX_RUNS];
 static int16 track_reference_mid[TRACK_H];
+static uint8 track_cross_ref_valid = 0;
+static int16 track_cross_ref_left = 0;
+static int16 track_cross_ref_right = TRACK_W - 1;
+static int16 track_cross_ref_mid = TRACK_W / 2;
+static int16 track_cross_ref_width = TRACK_W / 2;
+static uint32 track_cross_ref_ms = 0;
 
 static uint8 track_row_white_pct (const uint8 *row, uint8 thr)
 {
@@ -227,7 +233,7 @@ static void track_edges (void)
     int16  last_y = 0;
     int16  slope_l = 0;
     int16  slope_r = 0;
-    uint8  cross_rows = 0;
+
     uint8  thr = track_threshold;
     const uint8 *img = (const uint8 *)mt9v03x_image;
 
@@ -373,32 +379,7 @@ static void track_edges (void)
                                       TRACK_MID_SINGLE_ESTIMATED : TRACK_MID_BOTH_MEASURED;
                 track_edge_valid[y] = 1;
 
-                // Whiteout rows never enter cross-width statistics.
-                if((y > 55) && (y < 105) && ((y + 20) < TRACK_H) && track_mid_observed(y + 20))
-                {
-                    int16 cross_w  = (int16)prev_r - (int16)prev_l;
-                    int16 cross_wr = (int16)track_right[y + 20] - (int16)track_left[y + 20];
 
-                    if((cross_wr > 40) && ((int32)cross_w * 100 > (int32)cross_wr * TRACK_CROSS_RATIO))
-                    {
-                        uint16 ratio = (uint16)((cross_w * 100) / cross_wr);
-                        cross_rows ++;
-                        if(ratio > track_element_features.cross_ratio_max)
-                        {
-                            track_element_features.cross_ratio_max = ratio;
-                        }
-                        if(1 == cross_rows)
-                        {
-                            track_element_features.cross_top = y;
-                            track_element_features.cross_bottom = y;
-                        }
-                        else
-                        {
-                            if(y < track_element_features.cross_top) { track_element_features.cross_top = y; }
-                            if(y > track_element_features.cross_bottom) { track_element_features.cross_bottom = y; }
-                        }
-                    }
-                }
             }
             else
             {
@@ -478,13 +459,164 @@ static void track_edges (void)
         }
     }
 
+}
 
+//-------------------------------------------------------------------------------------------------------------------
+// 十字识别：近端入口赛道参考 + 远中场连续横向白带 + 左右同时展宽。
+// 全白不参与首次触发；进入路口后由元素状态机保持方向。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_detect_cross (void)
+{
+    int16 y;
+    uint8 wide_rows = 0;
+    uint8 band_run = 0;
+    uint8 band_max = 0;
+    int16 cluster_top = -1;
+    int16 best_top = -1;
+    int16 best_bottom = -1;
+    uint16 ratio_max = 0;
+    int16 best_left_extend = 0;
+    int16 best_right_extend = 0;
+    uint8 was_cross = track_cross_flag;
+    uint8 ref_ok = 0;
+    uint32 now = system_tick_ms;
+    uint8 thr = track_threshold;
+    const uint8 *img = (const uint8 *)mt9v03x_image;
 
-    track_cross_flag = (cross_rows > TRACK_CROSS_ROWS) ? 1 : 0;
-    track_element_features.cross_rows = cross_rows;
-    if(cross_rows > 0)
+    track_cross_flag = 0;
+    if(track_cross_ref_valid && ((now - track_cross_ref_ms) <= TRACK_CROSS_REF_MAX_AGE) &&
+       (track_cross_ref_width >= TRACK_MIN_WIDTH))
     {
-        track_element_features.cross_span = (uint8)(track_element_features.cross_bottom - track_element_features.cross_top + 1);
+        ref_ok = 1;
+        for(y = 15; y < 95; y ++)
+        {
+            uint8 run_n = track_row_runs(img + y * TRACK_W, thr);
+            uint8 i;
+            uint8 main_run = 0;
+            int16 far_left = TRACK_W;
+            int16 far_right = -1;
+            int16 white_sum = 0;
+            int16 span;
+            int16 cover;
+            int16 left_extend;
+            int16 right_extend;
+            uint16 ratio;
+            uint8 wide;
+
+            for(i = 0; i < run_n; i ++)
+            {
+                int16 st = track_run_st[i];
+                int16 en = track_run_en[i];
+                int16 width = en - st + 1;
+                if(width < TRACK_CROSS_MIN_RUN) { continue; }
+                if(st < far_left) { far_left = st; }
+                if(en > far_right) { far_right = en; }
+                white_sum += width;
+                if((st <= track_cross_ref_mid) && (en >= track_cross_ref_mid))
+                {
+                    main_run = 1;
+                }
+            }
+            if(far_right < 0)
+            {
+                band_run = 0;
+                continue;
+            }
+
+            span = far_right - far_left + 1;
+            cover = (white_sum * 100) / span;
+            left_extend = track_cross_ref_left - far_left;
+            right_extend = far_right - track_cross_ref_right;
+            ratio = (uint16)((span * 100) / track_cross_ref_width);
+            wide = (uint8)((left_extend >= TRACK_CROSS_EXTEND) &&
+                           (right_extend >= TRACK_CROSS_EXTEND) &&
+                           (span >= (track_cross_ref_width + TRACK_CROSS_WIDE_ADD)) &&
+                           (ratio >= TRACK_CROSS_RATIO));
+            if(wide)
+            {
+                wide_rows ++;
+                if(ratio > ratio_max)
+                {
+                    ratio_max = ratio;
+                    best_left_extend = left_extend;
+                    best_right_extend = right_extend;
+                }
+                if(main_run && (cover >= TRACK_CROSS_COVER))
+                {
+                    if(0 == band_run) { cluster_top = y; }
+                    band_run ++;
+                    if(band_run > band_max)
+                    {
+                        band_max = band_run;
+                        best_top = cluster_top;
+                        best_bottom = y;
+                    }
+                }
+                else
+                {
+                    band_run = 0;
+                }
+            }
+            else
+            {
+                band_run = 0;
+            }
+        }
+    }
+
+    track_element_features.cross_rows = wide_rows;
+    track_element_features.cross_band_rows = band_max;
+    track_element_features.cross_ratio_max = ratio_max;
+    track_element_features.cross_left_extend = best_left_extend;
+    track_element_features.cross_right_extend = best_right_extend;
+    if(band_max > 0)
+    {
+        track_element_features.cross_top = best_top;
+        track_element_features.cross_bottom = best_bottom;
+        track_element_features.cross_span = (uint8)(best_bottom - best_top + 1);
+    }
+    track_cross_flag = (uint8)(ref_ok && (wide_rows >= TRACK_CROSS_ROWS) &&
+                               (band_max >= TRACK_CROSS_BAND_ROWS));
+
+    /* Update the entry reference only on an ordinary road with no transverse band. */
+    if((0 == was_cross) && (0 == wide_rows) &&
+       (TRACK_PATH_NORMAL == track_path_state) && track_control_valid)
+    {
+        int32 left_sum = 0;
+        int32 right_sum = 0;
+        uint8 near_rows = 0;
+        for(y = TRACK_CROSS_REF_TOP; y <= TRACK_CROSS_REF_BOTTOM; y ++)
+        {
+            if(TRACK_MID_BOTH_MEASURED == track_mid_src[y])
+            {
+                left_sum += track_left[y];
+                right_sum += track_right[y];
+                near_rows ++;
+            }
+        }
+        if(near_rows >= TRACK_CROSS_NEAR_ROWS)
+        {
+            int16 near_left = (int16)(left_sum / near_rows);
+            int16 near_right = (int16)(right_sum / near_rows);
+            int16 near_width = near_right - near_left;
+            if((near_width >= TRACK_MIN_WIDTH) && (near_width <= TRACK_CROSS_REF_WIDTH_MAX))
+            {
+                if(track_cross_ref_valid)
+                {
+                    track_cross_ref_left = (track_cross_ref_left * 3 + near_left + 2) / 4;
+                    track_cross_ref_right = (track_cross_ref_right * 3 + near_right + 2) / 4;
+                }
+                else
+                {
+                    track_cross_ref_left = near_left;
+                    track_cross_ref_right = near_right;
+                }
+                track_cross_ref_mid = (track_cross_ref_left + track_cross_ref_right) / 2;
+                track_cross_ref_width = track_cross_ref_right - track_cross_ref_left;
+                track_cross_ref_valid = 1;
+                track_cross_ref_ms = now;
+            }
+        }
     }
 }
 
@@ -518,27 +650,58 @@ static void track_detect_island (void)
                 uint8 w1  = track_run_en[i]     - track_run_st[i];
                 uint8 w2  = track_run_en[i + 1] - track_run_st[i + 1];
                 uint8 gap = track_run_st[i + 1] - track_run_en[i];
+                int16 gap_center = ((int16)track_run_en[i] +
+                                    (int16)track_run_st[i + 1]) / 2;
+                uint8 left_main;
+                uint8 right_main;
+                int8 side = 0;
 
-                if((w1 > 18) && (w2 > 18) && (gap > 8) && (gap < 90) &&
-                   (track_run_en[i] < ref_mid) && (track_run_st[i + 1] > ref_mid))
+                if((w1 <= 18) || (w2 <= 18) || (gap <= 8) || (gap >= 90))
                 {
-                    rows ++;
-                    gap_sum += gap;
-                    outer_sum += (w2 > w1) ? w2 : w1;
-                    if(w2 > w1) { dir_votes ++; }
-                    else if(w1 > w2) { dir_votes --; }
-                    if(1 == rows)
-                    {
-                        track_element_features.island_top = y;
-                        track_element_features.island_bottom = y;
-                    }
-                    else
-                    {
-                        if(y < track_element_features.island_top) { track_element_features.island_top = y; }
-                        if(y > track_element_features.island_bottom) { track_element_features.island_bottom = y; }
-                    }
-                    break;
+                    continue;
                 }
+
+                left_main = (uint8)(((int16)track_run_st[i] <= ref_mid) &&
+                                    ((int16)track_run_en[i] >= ref_mid));
+                right_main = (uint8)(((int16)track_run_st[i + 1] <= ref_mid) &&
+                                     ((int16)track_run_en[i + 1] >= ref_mid));
+
+                /* The actual track has a blue island beside the incoming straight. */
+                if(left_main && (gap_center > (ref_mid + 4)))
+                {
+                    side = 1;       /* main road on the left, island on the right */
+                }
+                else if(right_main && (gap_center < (ref_mid - 4)))
+                {
+                    side = -1;      /* main road on the right, island on the left */
+                }
+                else if((track_run_en[i] < ref_mid) &&
+                        (track_run_st[i + 1] > ref_mid))
+                {
+                    /* Keep the old centered-gap form as a fallback only. */
+                    side = (w2 > w1) ? 1 : -1;
+                }
+
+                if(0 == side)
+                {
+                    continue;
+                }
+
+                rows ++;
+                dir_votes += side;
+                gap_sum += gap;
+                outer_sum += (side > 0) ? w2 : w1;
+                if(1 == rows)
+                {
+                    track_element_features.island_top = y;
+                    track_element_features.island_bottom = y;
+                }
+                else
+                {
+                    if(y < track_element_features.island_top) { track_element_features.island_top = y; }
+                    if(y > track_element_features.island_bottom) { track_element_features.island_bottom = y; }
+                }
+                break;
             }
         }
     }
@@ -556,14 +719,6 @@ static void track_detect_island (void)
                                  (dir_votes <= -TRACK_ISLAND_DIR_VOTES)));
 }
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     单边补线 + 半宽估计（两趟）
-// 返回参数     void
-// 备注信息     第一趟先统计"见过的最大合理宽度" w_est, 第二趟再逐行补线。
-//              不能一边补线一边统计: 由下往上扫时底部几行左右都贴边(宽度被裁),
-//              会先撞上兜底值把 w_est 永久设成画面半宽, 等扫到上面真正的宽度时已经晚了,
-//              结果就是补出来的中线在某一列突然横跳一大截。
-//-------------------------------------------------------------------------------------------------------------------
 static void track_complete (void)
 {
     int16 y;
@@ -1190,6 +1345,12 @@ void track_clear (void)
     track_hold_confidence = 0;
     track_far_rows = 0;
     track_near_rows = 0;
+    track_cross_ref_valid = 0;
+    track_cross_ref_left = 0;
+    track_cross_ref_right = TRACK_W - 1;
+    track_cross_ref_mid = TRACK_W / 2;
+    track_cross_ref_width = TRACK_W / 2;
+    track_cross_ref_ms = 0;
     memset(&track_element_features, 0, sizeof(track_element_features));
 }
 
@@ -1225,6 +1386,7 @@ void track_process (void)
     track_count_lost();
     track_detect_narrow();
     track_deviation();
+    track_detect_cross();
 }
 
 //-------------------------------------------------------------------------------------------------------------------

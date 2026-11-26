@@ -19,6 +19,7 @@ typedef struct
     uint32 stage_since_ms;
     uint32 traverse_since_ms;
     uint32 cooldown_until_ms;
+    uint32 exit_stable_since_ms;
     int32 start_l;
     int32 start_r;
     int32 traverse_start_l;
@@ -37,13 +38,17 @@ typedef struct
     uint32 total_since_ms;
     uint32 cooldown_until_ms;
     uint32 exit_stable_since_ms;
-    uint32 last_inner_ms;
-    int32 last_inner_distance;
+    uint32 last_evidence_ms;
+    int32 last_evidence_distance;
     int32 enter_start_distance;
     int32 circle_start_distance;
     int32 start_l;
     int32 start_r;
     int16 halfwidth[TRACK_H];
+    int16 entry_dev;
+    int16 entry_trend;
+    int16 exit_start_dev;
+    int16 exit_start_trend;
     int16 exit_dev;
     int16 exit_trend;
 } element_island_t;
@@ -60,6 +65,10 @@ static uint8 element_cross_enabled = ELEMENT_CROSS_ACTIVE_DEFAULT;
 static uint8 element_island_enabled = ELEMENT_ISLAND_ACTIVE_DEFAULT;
 static int8 element_forced_island_direction = 0;
 static uint8 element_running = 0;
+static int16 element_cross_ref_dev = 0;
+static int16 element_cross_ref_trend = 0;
+static uint32 element_cross_ref_ms = 0;
+static uint8 element_cross_ref_valid = 0;
 
 static int16 element_clamp16(int16 value, int16 low, int16 high)
 {
@@ -158,6 +167,28 @@ static void element_guide_common(uint8 type, uint8 state, uint8 confidence,
     element_guidance.state_distance = element_distance_from(start_l, start_r);
 }
 
+static void element_cross_reference_update(uint32 now_ms)
+{
+    if((ELEMENT_OBS_IDLE == element_cross_candidate.state) &&
+       (0 == track_cross_flag) && (0 == track_island_flag) &&
+       (0 == track_element_features.cross_rows) &&
+       (TRACK_PATH_NORMAL == track_path_state) && track_control_valid)
+    {
+        if(element_cross_ref_valid)
+        {
+            element_cross_ref_dev = (element_cross_ref_dev * 3 + track_dev) / 4;
+            element_cross_ref_trend = (element_cross_ref_trend * 3 + track_trend) / 4;
+        }
+        else
+        {
+            element_cross_ref_dev = track_dev;
+            element_cross_ref_trend = track_trend;
+        }
+        element_cross_ref_valid = 1;
+        element_cross_ref_ms = now_ms;
+    }
+}
+
 static void element_cross_start(uint32 now_ms)
 {
     memset(&element_cross, 0, sizeof(element_cross));
@@ -165,8 +196,18 @@ static void element_cross_start(uint32 now_ms)
     element_cross.stage_since_ms = now_ms;
     element_cross.start_l = encoder_get_total(MOTOR_1);
     element_cross.start_r = encoder_get_total(MOTOR_2);
-    element_cross.entry_dev = track_dev;
-    element_cross.entry_trend = track_trend;
+    if(element_cross_ref_valid && ((now_ms - element_cross_ref_ms) <= 500U))
+    {
+        element_cross.entry_dev = element_cross_ref_dev;
+        element_cross.entry_trend = element_cross_ref_trend;
+    }
+    else
+    {
+        element_cross.entry_dev = track_dev;
+        element_cross.entry_trend = track_trend;
+    }
+    element_cross.entry_dev = element_clamp16(element_cross.entry_dev, -45, 45);
+    element_cross.entry_trend = element_clamp16(element_cross.entry_trend, -35, 35);
     element_observation.exit_reason = ELEMENT_EXIT_NONE;
 }
 
@@ -182,13 +223,9 @@ static void element_cross_update(uint32 now_ms)
 
     if(ELEMENT_CROSS_APPROACH == element_cross.stage)
     {
-        if(TRACK_PATH_LOST != track_path_state)
-        {
-            element_cross.entry_dev = track_dev;
-            element_cross.entry_trend = track_trend;
-        }
-
-        if((TRACK_PATH_HOLD == track_path_state) ||
+        elapsed = now_ms - element_cross.stage_since_ms;
+        if((elapsed >= ELEMENT_CROSS_APPROACH_MS) ||
+           (TRACK_PATH_HOLD == track_path_state) ||
            (TRACK_PATH_WHITEOUT_FOLLOW == track_path_state) ||
            (TRACK_PATH_LOST == track_path_state))
         {
@@ -198,12 +235,6 @@ static void element_cross_update(uint32 now_ms)
             element_cross.traverse_start_l = encoder_get_total(MOTOR_1);
             element_cross.traverse_start_r = encoder_get_total(MOTOR_2);
         }
-        else if((now_ms - element_cross.stage_since_ms) > ELEMENT_CROSS_APPROACH_MAX_MS)
-        {
-            element_cross.stage = ELEMENT_CROSS_IDLE;
-            element_cross.cooldown_until_ms = now_ms + ELEMENT_COOLDOWN_MS;
-            return;
-        }
         else
         {
             element_guide_common(ELEMENT_CROSS, ELEMENT_CROSS_APPROACH,
@@ -211,6 +242,10 @@ static void element_cross_update(uint32 now_ms)
                                  ELEMENT_CROSS_APPROACH_LIMIT,
                                  now_ms, element_cross.stage_since_ms,
                                  element_cross.start_l, element_cross.start_r);
+            element_guidance.path_valid = 1;
+            element_guidance.expect_whiteout = 1;
+            element_guidance.dev = element_cross.entry_dev;
+            element_guidance.trend = element_cross.entry_trend;
             return;
         }
     }
@@ -232,14 +267,12 @@ static void element_cross_update(uint32 now_ms)
                                            ELEMENT_EXIT_TIME_BUDGET : ELEMENT_EXIT_DISTANCE_BUDGET;
             element_observation.exit_reason = element_guidance.exit_reason;
             element_cross.stage = ELEMENT_CROSS_IDLE;
-            element_cross.cooldown_until_ms = now_ms + ELEMENT_COOLDOWN_MS;
+            element_cross.cooldown_until_ms = now_ms + ELEMENT_CROSS_COOLDOWN_MS;
             return;
         }
 
-        progress = element_clampf((float)elapsed / 400.0f, 0.0f, 1.0f);
-        progress = element_clampf((float)distance / 300.0f, progress, 1.0f);
-        guide_dev = element_round16((float)element_cross.entry_dev * (1.0f - progress));
-        guide_trend = element_round16((float)element_cross.entry_trend * (1.0f - progress));
+        guide_dev = element_cross.entry_dev;
+        guide_trend = element_cross.entry_trend;
         element_guide_common(ELEMENT_CROSS, ELEMENT_CROSS_TRAVERSE,
                              element_observation.cross_confidence,
                              ELEMENT_CROSS_TRAVERSE_LIMIT,
@@ -251,12 +284,26 @@ static void element_cross_update(uint32 now_ms)
         element_guidance.trend = guide_trend;
 
         if((elapsed >= ELEMENT_CROSS_EXIT_MIN_MS) &&
-           (distance >= ELEMENT_CROSS_EXIT_MIN_CNT) && element_path_recovered())
+           (distance >= ELEMENT_CROSS_EXIT_MIN_CNT) &&
+           ((now_ms - element_cross_candidate.last_seen_ms) >= ELEMENT_CROSS_EXIT_GAP_MS) &&
+           element_path_recovered() && track_control_valid)
         {
-            element_cross.exit_dev = guide_dev;
-            element_cross.exit_trend = guide_trend;
-            element_cross.stage = ELEMENT_CROSS_EXIT;
-            element_cross.stage_since_ms = now_ms;
+            if(0U == element_cross.exit_stable_since_ms)
+            {
+                element_cross.exit_stable_since_ms = now_ms;
+            }
+            if((now_ms - element_cross.exit_stable_since_ms) >= ELEMENT_CROSS_EXIT_STABLE_MS)
+            {
+                element_cross.exit_dev = guide_dev;
+                element_cross.exit_trend = guide_trend;
+                element_cross.exit_stable_since_ms = 0;
+                element_cross.stage = ELEMENT_CROSS_EXIT;
+                element_cross.stage_since_ms = now_ms;
+            }
+        }
+        else
+        {
+            element_cross.exit_stable_since_ms = 0;
         }
         return;
     }
@@ -270,31 +317,43 @@ static void element_cross_update(uint32 now_ms)
                              now_ms, element_cross.stage_since_ms,
                              element_cross.start_l, element_cross.start_r);
         element_guidance.path_valid = 1;
-        if(element_path_recovered())
+        element_guidance.expect_whiteout = 1;
+        if(element_path_recovered() && track_control_valid)
         {
             progress = element_clampf((float)elapsed /
                                       (float)ELEMENT_CROSS_EXIT_BLEND_MS, 0.0f, 1.0f);
-            element_guidance.dev = element_round16((float)element_cross.exit_dev +
-                                  ((float)track_dev - element_cross.exit_dev) * progress);
-            element_guidance.trend = element_round16((float)element_cross.exit_trend +
-                                    ((float)track_trend - element_cross.exit_trend) * progress);
+            guide_dev = element_round16((float)element_cross.entry_dev +
+                                  ((float)track_dev - element_cross.entry_dev) * progress);
+            guide_trend = element_round16((float)element_cross.entry_trend +
+                                    ((float)track_trend - element_cross.entry_trend) * progress);
+            element_cross.exit_dev = guide_dev;
+            element_cross.exit_trend = guide_trend;
+            element_guidance.dev = guide_dev;
+            element_guidance.trend = guide_trend;
             if(elapsed >= ELEMENT_CROSS_EXIT_BLEND_MS)
             {
                 element_cross.stage = ELEMENT_CROSS_IDLE;
-                element_cross.cooldown_until_ms = now_ms + ELEMENT_COOLDOWN_MS;
+                element_cross.cooldown_until_ms = now_ms + ELEMENT_CROSS_COOLDOWN_MS;
                 element_candidate_reset(&element_cross_candidate, now_ms);
+                element_cross_ref_valid = 0;
                 element_observation.exit_reason = ELEMENT_EXIT_COMPLETE;
                 element_guidance.exit_reason = ELEMENT_EXIT_COMPLETE;
             }
         }
         else
         {
-            element_guidance.state = ELEMENT_CROSS_TRAVERSE;
-            element_guidance.expect_whiteout = 1;
+            /* Hold the last blend during a short dropout; never restart the crossing. */
             element_guidance.dev = element_cross.exit_dev;
             element_guidance.trend = element_cross.exit_trend;
-            element_cross.stage = ELEMENT_CROSS_TRAVERSE;
-            element_cross.stage_since_ms = now_ms;
+            if(elapsed >= ELEMENT_CROSS_EXIT_ABORT_MS)
+            {
+                element_guidance.base_limit = 0;
+                element_guidance.stop_request = 1;
+                element_guidance.exit_reason = ELEMENT_EXIT_TIME_BUDGET;
+                element_observation.exit_reason = ELEMENT_EXIT_TIME_BUDGET;
+                element_cross.stage = ELEMENT_CROSS_IDLE;
+                element_cross.cooldown_until_ms = now_ms + ELEMENT_CROSS_COOLDOWN_MS;
+            }
         }
     }
 }
@@ -312,9 +371,11 @@ static void element_island_start(uint32 now_ms)
     element_island.direction = (direction > 0) ? 1 : -1;
     element_island.stage_since_ms = now_ms;
     element_island.total_since_ms = now_ms;
-    element_island.last_inner_ms = now_ms;
+    element_island.last_evidence_ms = now_ms;
     element_island.start_l = encoder_get_total(MOTOR_1);
     element_island.start_r = encoder_get_total(MOTOR_2);
+    element_island.entry_dev = track_dev;
+    element_island.entry_trend = track_trend;
     for(y = 0; y < TRACK_H; y ++)
     {
         element_path_mid[y] = track_mid_fixed[y];
@@ -327,46 +388,60 @@ static void element_island_start(uint32 now_ms)
 static uint8 element_build_island_path(uint32 dt_ms)
 {
     uint16 y;
-    uint8 evidence_rows = 0;
+    uint8 any_rows = 0;
+    uint8 inner_rows = 0;
+    uint8 outer_rows = 0;
     int16 target;
     int16 last;
     int16 delta;
+    int16 la = element_clamp16((int16)track_lookahead_row,
+                               TRACK_LOOKAHEAD_MIN, TRACK_LOOKAHEAD_MAX);
+    int16 near = la + 25;
     int16 step = element_round16(ELEMENT_PATH_SLEW_REF *
                                  element_clampf((float)dt_ms / 20.0f, 0.05f, 2.0f));
+    if(near > (TRACK_H - 1)) { near = TRACK_H - 1; }
     if(step < 1) { step = 1; }
 
     for(y = TRACK_LOOKAHEAD_MIN; y < TRACK_H; y ++)
     {
-        uint8 both = (uint8)((TRACK_MID_BOTH_MEASURED == track_mid_src[y]) &&
-                             (TRACK_EDGE_MEASURED == track_left_src[y]) &&
-                             (TRACK_EDGE_MEASURED == track_right_src[y]));
-        uint8 inner = (element_island.direction > 0) ?
-                      (TRACK_EDGE_MEASURED == track_left_src[y]) :
-                      (TRACK_EDGE_MEASURED == track_right_src[y]);
+        uint8 left_measured = (TRACK_EDGE_MEASURED == track_left_src[y]);
+        uint8 right_measured = (TRACK_EDGE_MEASURED == track_right_src[y]);
+        uint8 inner = (element_island.direction > 0) ? left_measured : right_measured;
+        uint8 outer = (element_island.direction > 0) ? right_measured : left_measured;
         last = element_path_mid[y];
 
-        if(both)
+        /* Watchdog evidence must be spatially near the ordinary control row. */
+        if((y >= (near - 10)) && (y <= (near + 10)))
         {
-            target = ((int16)track_left[y] + track_right[y]) / 2;
-            evidence_rows ++;
+            if(inner) { inner_rows ++; }
+            if(outer) { outer_rows ++; }
+            if(inner || outer) { any_rows ++; }
         }
-        else if(inner)
+
+        if(inner)
         {
             target = (element_island.direction > 0) ?
                      (int16)track_left[y] + element_island.halfwidth[y] :
                      (int16)track_right[y] - element_island.halfwidth[y];
-            evidence_rows ++;
+        }
+        else if(outer)
+        {
+            target = (element_island.direction > 0) ?
+                     (int16)track_right[y] - element_island.halfwidth[y] :
+                     (int16)track_left[y] + element_island.halfwidth[y];
         }
         else
         {
-            target = last;  /* Short prediction only; caller enforces time and count budgets. */
+            target = last;  /* Prediction only; the caller enforces the evidence budget. */
         }
 
         target = element_clamp16(target, 0, TRACK_W - 1);
         delta = element_clamp16(target - last, -step, step);
         element_path_mid[y] = (uint8)element_clamp16(last + delta, 0, TRACK_W - 1);
     }
-    return evidence_rows;
+    element_observation.island_inner_rows = inner_rows;
+    element_observation.island_outer_rows = outer_rows;
+    return any_rows;
 }
 
 static void element_island_path_deviation(int16 *dev, int16 *trend)
@@ -387,7 +462,7 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
 {
     uint32 elapsed;
     int32 total_distance;
-    uint8 inner_rows;
+    uint8 evidence_rows;
     int16 guide_dev;
     int16 guide_trend;
     float blend;
@@ -404,8 +479,8 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
         {
             element_island.stage = ELEMENT_ISLAND_ENTER;
             element_island.stage_since_ms = now_ms;
-            element_island.last_inner_ms = now_ms;
-            element_island.last_inner_distance = total_distance;
+            element_island.last_evidence_ms = now_ms;
+            element_island.last_evidence_distance = total_distance;
             element_island.enter_start_distance = total_distance;
         }
         else if(elapsed > ELEMENT_ISLAND_APPROACH_MAX_MS)
@@ -446,15 +521,14 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
             return;
         }
 
-        inner_rows = element_build_island_path(dt_ms);
-        element_observation.island_inner_rows = inner_rows;
-        if(inner_rows >= 3U)
+        evidence_rows = element_build_island_path(dt_ms);
+        if(evidence_rows >= 2U)
         {
-            element_island.last_inner_ms = now_ms;
-            element_island.last_inner_distance = total_distance;
+            element_island.last_evidence_ms = now_ms;
+            element_island.last_evidence_distance = total_distance;
         }
-        if(((now_ms - element_island.last_inner_ms) > ELEMENT_ISLAND_INNER_LOSS_MS) ||
-           ((total_distance - element_island.last_inner_distance) > ELEMENT_ISLAND_INNER_LOSS_CNT))
+        if(((now_ms - element_island.last_evidence_ms) > ELEMENT_ISLAND_INNER_LOSS_MS) ||
+           ((total_distance - element_island.last_evidence_distance) > ELEMENT_ISLAND_INNER_LOSS_CNT))
         {
             element_guide_common(ELEMENT_ROUNDABOUT, element_island.stage,
                                  element_observation.island_confidence, 0,
@@ -472,8 +546,10 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
         element_island_path_deviation(&guide_dev, &guide_trend);
         element_guide_common(ELEMENT_ROUNDABOUT, element_island.stage,
                              element_observation.island_confidence,
-                             (ELEMENT_ISLAND_ENTER == element_island.stage) ?
-                             ELEMENT_ISLAND_ENTER_LIMIT : ELEMENT_ISLAND_CIRCLE_LIMIT,
+                             (element_observation.island_inner_rows < 2U) ?
+                             ELEMENT_ISLAND_OUTER_LIMIT :
+                             ((ELEMENT_ISLAND_ENTER == element_island.stage) ?
+                              ELEMENT_ISLAND_ENTER_LIMIT : ELEMENT_ISLAND_CIRCLE_LIMIT),
                              now_ms, element_island.stage_since_ms,
                              element_island.start_l, element_island.start_r);
         element_guidance.direction = element_island.direction;
@@ -498,8 +574,9 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
         if(((now_ms - element_island.stage_since_ms) >= ELEMENT_ISLAND_CIRCLE_MIN_MS) &&
            ((total_distance - element_island.circle_start_distance) >= ELEMENT_ISLAND_CIRCLE_MIN_CNT) &&
            ((now_ms - element_island_candidate.last_seen_ms) >= ELEMENT_ISLAND_EXIT_GAP_MS) &&
-           element_path_recovered() &&
-           (track_trend <= 30) && (track_trend >= -30))
+           element_path_recovered() && track_control_valid &&
+           (track_trend <= 30) && (track_trend >= -30) &&
+           (element_abs32(track_dev - guide_dev) <= 40))
         {
             if(0U == element_island.exit_stable_since_ms)
             {
@@ -507,8 +584,11 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
             }
             if((now_ms - element_island.exit_stable_since_ms) >= ELEMENT_ISLAND_EXIT_STABLE_MS)
             {
+                element_island.exit_start_dev = guide_dev;
+                element_island.exit_start_trend = guide_trend;
                 element_island.exit_dev = guide_dev;
                 element_island.exit_trend = guide_trend;
+                element_island.exit_stable_since_ms = 0;
                 element_island.stage = ELEMENT_ISLAND_EXIT;
                 element_island.stage_since_ms = now_ms;
             }
@@ -530,15 +610,24 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
                              element_island.start_l, element_island.start_r);
         element_guidance.direction = element_island.direction;
         element_guidance.path_valid = 1;
-        if(element_path_recovered())
+        element_guidance.expect_whiteout = 1;
+
+        if(element_path_recovered() && track_control_valid)
         {
+            if(0U == element_island.exit_stable_since_ms)
+            {
+                element_island.exit_stable_since_ms = now_ms;
+            }
             blend = element_clampf((float)elapsed /
                                    (float)ELEMENT_ISLAND_EXIT_BLEND_MS, 0.0f, 1.0f);
-            element_guidance.dev = element_round16((float)element_island.exit_dev +
-                                  ((float)track_dev - element_island.exit_dev) * blend);
-            element_guidance.trend = element_round16((float)element_island.exit_trend +
-                                    ((float)track_trend - element_island.exit_trend) * blend);
-            if(elapsed >= ELEMENT_ISLAND_EXIT_BLEND_MS)
+            element_island.exit_dev = element_round16((float)element_island.exit_start_dev +
+                                  ((float)track_dev - element_island.exit_start_dev) * blend);
+            element_island.exit_trend = element_round16((float)element_island.exit_start_trend +
+                                    ((float)track_trend - element_island.exit_start_trend) * blend);
+            element_guidance.dev = element_island.exit_dev;
+            element_guidance.trend = element_island.exit_trend;
+            if((elapsed >= ELEMENT_ISLAND_EXIT_BLEND_MS) &&
+               ((now_ms - element_island.exit_stable_since_ms) >= ELEMENT_ISLAND_EXIT_STABLE_MS))
             {
                 element_island.stage = ELEMENT_ISLAND_IDLE;
                 element_island.cooldown_until_ms = now_ms + ELEMENT_COOLDOWN_MS;
@@ -549,14 +638,19 @@ static void element_island_update(uint32 now_ms, uint32 dt_ms)
         }
         else
         {
-            element_guidance.state = ELEMENT_ISLAND_CIRCLE;
-            element_guidance.expect_whiteout = 1;
+            /* Hold the last blend during a short dropout; never re-enter CIRCLE from EXIT. */
+            element_island.exit_stable_since_ms = 0;
             element_guidance.dev = element_island.exit_dev;
             element_guidance.trend = element_island.exit_trend;
-            element_island.stage = ELEMENT_ISLAND_CIRCLE;
-            element_island.stage_since_ms = now_ms;
-            element_island.last_inner_ms = now_ms;
-            element_island.last_inner_distance = total_distance;
+            if(elapsed >= ELEMENT_ISLAND_EXIT_ABORT_MS)
+            {
+                element_guidance.base_limit = 0;
+                element_guidance.stop_request = 1;
+                element_guidance.exit_reason = ELEMENT_EXIT_TIME_BUDGET;
+                element_observation.exit_reason = ELEMENT_EXIT_TIME_BUDGET;
+                element_island.stage = ELEMENT_ISLAND_IDLE;
+                element_island.cooldown_until_ms = now_ms + ELEMENT_COOLDOWN_MS;
+            }
         }
     }
 }
@@ -616,6 +710,10 @@ void element_reset(void)
     element_island_enabled = ELEMENT_ISLAND_ACTIVE_DEFAULT;
     element_forced_island_direction = 0;
     element_running = 0;
+    element_cross_ref_dev = 0;
+    element_cross_ref_trend = 0;
+    element_cross_ref_ms = 0;
+    element_cross_ref_valid = 0;
     element_guidance.base_limit = ELEMENT_BASE_UNLIMITED;
     element_observation.shadow_only = 1;
     for(y = 0; y < TRACK_H; y ++)
@@ -647,8 +745,10 @@ void element_update(uint32 frame_id, uint32 now_ms, uint8 running)
     memset(&element_guidance, 0, sizeof(element_guidance));
     element_guidance.base_limit = ELEMENT_BASE_UNLIMITED;
     element_observation.island_inner_rows = 0;
+    element_observation.island_outer_rows = 0;
     element_running = running;
 
+    element_cross_reference_update(now_ms);
     element_candidate_update(&element_cross_candidate, track_cross_flag, now_ms,
                              ELEMENT_CROSS_CONFIRM_MS);
     element_candidate_update(&element_island_candidate, track_island_flag, now_ms,
@@ -691,18 +791,14 @@ void element_update(uint32 frame_id, uint32 now_ms, uint8 running)
                                  (ELEMENT_OBS_CONFIRMED == element_island_candidate.state) &&
                                  (0 != element_observation.island_direction) &&
                                  ((int32)(now_ms - element_island.cooldown_until_ms) >= 0));
-            if(island_ready && ((0 == cross_ready) ||
-               (element_observation.island_confidence >= element_observation.cross_confidence)))
+            if(island_ready)
             {
+                /* Island geometry is more specific than a generic whiteout cross. */
                 element_island_start(now_ms);
             }
             else if(cross_ready)
             {
                 element_cross_start(now_ms);
-            }
-            else if(island_ready)
-            {
-                element_island_start(now_ms);
             }
         }
 
