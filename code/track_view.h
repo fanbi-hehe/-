@@ -7,7 +7,7 @@
 *   MODE 0  灰度原图      —— 看原始画面/曝光
 *   MODE 1  二值图        —— 调阈值（默认）
 *   MODE 2  二值图+扫线    —— 左边界红 / 右边界蓝 / 中线绿 / 前瞻行黄 / 偏差点
-*   MODE 3  参数页        —— 大字号列出阈值、偏差、元素标志、关键行中线
+*   MODE 3  参数页        —— 大字号列出阈值、偏差、路径状态、关键行中线
 *
 * 切换方式
 *   S1 / S2 / S3 / S4     直接切到 MODE 0 / 1 / 2 / 3
@@ -42,7 +42,26 @@
 
 //====================================================接口============================================================
 void  track_view_init      (void);                      // 屏幕初始化 + 欢迎页
-void  track_view_frame     (uint32 frame, uint32 fps);  // 刷一帧
+void  track_view_frame     (uint32 frame, uint32 fps);  // render one frame (called by the renderer core)
+void  track_view_publish_frame (uint32 frame, uint32 fps); // CPU0: hand a frame to the renderer core
+void  track_view_cpu1_init     (void);                     // CPU1: call once before the render loop
+void  track_view_cpu1_task     (void);                     // CPU1: render when a new frame is pending
+
+#ifndef TRACK_VIEW_ON_CPU1
+#define TRACK_VIEW_ON_CPU1     (1)                         // 1 = render on CPU1, 0 = render on CPU0
+#endif
+
+/* CPU0 publishes, CPU1 renders. The object itself is defined in cpu1_main.c
+ * so it lives in CPU1's local DSPR and the CPU1 polling loop stays local. */
+typedef struct
+{
+    volatile uint32 seq;
+    volatile uint32 frame;
+    volatile uint32 fps;
+} view_request_t;
+
+extern view_request_t view_request;
+
 void  track_view_message   (uint16 y, const char *str); // 在指定行打印一句提示
 
 void  track_view_set_mode  (uint8 mode);                // 设置显示模式（越界回绕）

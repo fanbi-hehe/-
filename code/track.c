@@ -25,9 +25,6 @@ int16 track_dev                = 0;
 int16 track_dev_norm           = 0;
 int16 track_trend              = 0;
 uint8 track_lost_flag          = 0;
-track_element_features_t track_element_features;
-uint8 track_cross_flag         = 0;
-uint8 track_island_flag        = 0;
 uint8 track_narrow_flag        = 0;
 uint8 track_overexposed        = 0;
 int8  track_obstacle_side       = 0;
@@ -64,7 +61,6 @@ uint8 track_near_rows = 0;
 static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
 static uint8  track_run_en[TRACK_MAX_RUNS];
-static int16 track_reference_mid[TRACK_H];
 
 static uint8 track_row_white_pct (const uint8 *row, uint8 thr)
 {
@@ -227,7 +223,6 @@ static void track_edges (void)
     int16  last_y = 0;
     int16  slope_l = 0;
     int16  slope_r = 0;
-    uint8  cross_rows = 0;
     uint8  thr = track_threshold;
     const uint8 *img = (const uint8 *)mt9v03x_image;
 
@@ -372,33 +367,6 @@ static void track_edges (void)
                 track_mid_src[y]    = (left_clipped || right_clipped) ?
                                       TRACK_MID_SINGLE_ESTIMATED : TRACK_MID_BOTH_MEASURED;
                 track_edge_valid[y] = 1;
-
-                // Whiteout rows never enter cross-width statistics.
-                if((y > 55) && (y < 105) && ((y + 20) < TRACK_H) && track_mid_observed(y + 20))
-                {
-                    int16 cross_w  = (int16)prev_r - (int16)prev_l;
-                    int16 cross_wr = (int16)track_right[y + 20] - (int16)track_left[y + 20];
-
-                    if((cross_wr > 40) && ((int32)cross_w * 100 > (int32)cross_wr * TRACK_CROSS_RATIO))
-                    {
-                        uint16 ratio = (uint16)((cross_w * 100) / cross_wr);
-                        cross_rows ++;
-                        if(ratio > track_element_features.cross_ratio_max)
-                        {
-                            track_element_features.cross_ratio_max = ratio;
-                        }
-                        if(1 == cross_rows)
-                        {
-                            track_element_features.cross_top = y;
-                            track_element_features.cross_bottom = y;
-                        }
-                        else
-                        {
-                            if(y < track_element_features.cross_top) { track_element_features.cross_top = y; }
-                            if(y > track_element_features.cross_bottom) { track_element_features.cross_bottom = y; }
-                        }
-                    }
-                }
             }
             else
             {
@@ -477,84 +445,8 @@ static void track_edges (void)
             }
         }
     }
-
-
-
-    track_cross_flag = (cross_rows > TRACK_CROSS_ROWS) ? 1 : 0;
-    track_element_features.cross_rows = cross_rows;
-    if(cross_rows > 0)
-    {
-        track_element_features.cross_span = (uint8)(track_element_features.cross_bottom - track_element_features.cross_top + 1);
-    }
 }
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     环岛入口检测
-// 返回参数     void
-// 备注信息     某一行里出现两段较宽的白区, 中间夹一段暗缝（蓝色岛）, 就是环岛入口的典型形状
-//-------------------------------------------------------------------------------------------------------------------
-static void track_detect_island (void)
-{
-    int16 y;
-    uint8 i;
-    uint8 rows = 0;
-    int16 dir_votes = 0;
-    int16 gap_sum = 0;
-    int16 outer_sum = 0;
-    uint8 thr = track_threshold;
-    const uint8 *img = (const uint8 *)mt9v03x_image;
-
-    track_island_flag = 0;
-
-    for(y = TRACK_ROI_TOP; y < 95; y ++)
-    {
-        uint8 run_n = track_row_runs(img + y * TRACK_W, thr);
-        int16 ref_mid = track_reference_mid[y];
-
-        if(run_n >= 2)
-        {
-            for(i = 0; (i + 1) < run_n; i ++)
-            {
-                uint8 w1  = track_run_en[i]     - track_run_st[i];
-                uint8 w2  = track_run_en[i + 1] - track_run_st[i + 1];
-                uint8 gap = track_run_st[i + 1] - track_run_en[i];
-
-                if((w1 > 18) && (w2 > 18) && (gap > 8) && (gap < 90) &&
-                   (track_run_en[i] < ref_mid) && (track_run_st[i + 1] > ref_mid))
-                {
-                    rows ++;
-                    gap_sum += gap;
-                    outer_sum += (w2 > w1) ? w2 : w1;
-                    if(w2 > w1) { dir_votes ++; }
-                    else if(w1 > w2) { dir_votes --; }
-                    if(1 == rows)
-                    {
-                        track_element_features.island_top = y;
-                        track_element_features.island_bottom = y;
-                    }
-                    else
-                    {
-                        if(y < track_element_features.island_top) { track_element_features.island_top = y; }
-                        if(y > track_element_features.island_bottom) { track_element_features.island_bottom = y; }
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    if(rows > 0)
-    {
-        track_element_features.island_rows = rows;
-        track_element_features.island_span = (uint8)(track_element_features.island_bottom - track_element_features.island_top + 1);
-        track_element_features.island_gap_avg = (uint8)(gap_sum / rows);
-        track_element_features.island_outer_avg = (uint8)(outer_sum / rows);
-        track_element_features.island_direction = (dir_votes > 0) ? 1 : ((dir_votes < 0) ? -1 : 0);
-    }
-    track_island_flag = (uint8)((rows >= TRACK_ISLAND_MIN_ROWS) &&
-                                ((dir_votes >= TRACK_ISLAND_DIR_VOTES) ||
-                                 (dir_votes <= -TRACK_ISLAND_DIR_VOTES)));
-}
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     单边补线 + 半宽估计（两趟）
@@ -1162,8 +1054,6 @@ void track_clear (void)
     track_dev_norm     = 0;
     track_trend        = 0;
     track_lost_flag    = 1;
-    track_cross_flag   = 0;
-    track_island_flag  = 0;
     track_narrow_flag  = 0;
     track_overexposed  = 0;
     track_obstacle_side = 0;
@@ -1190,18 +1080,10 @@ void track_clear (void)
     track_hold_confidence = 0;
     track_far_rows = 0;
     track_near_rows = 0;
-    memset(&track_element_features, 0, sizeof(track_element_features));
 }
 
 void track_process (void)
 {
-    uint8 y;
-
-    memset(&track_element_features, 0, sizeof(track_element_features));
-    for(y = 0; y < TRACK_H; y ++)
-    {
-        track_reference_mid[y] = track_mid_fixed[y];
-    }
     track_otsu();
 
     // 手动阈值优先(串口 k/l 调), 0 表示用大津法
@@ -1217,7 +1099,6 @@ void track_process (void)
                                 (track_dark_pct < TRACK_OVER_DARK_PCT));
 
     track_edges();
-    track_detect_island();
     track_complete();
     track_limit_slew();
     track_smooth_mid();

@@ -62,7 +62,7 @@ control_c = sources['code/control.c']
 control_h = sources['code/control.h']
 main_c = sources['user/cpu0_main.c']
 
-# Vision: separate sources, pixel-verified whiteout, ms path state and retained element detection.
+# Vision: separate sources, pixel-verified whiteout, ms path state and narrow-course detection.
 for symbol in ('track_left_src', 'track_right_src', 'track_mid_src',
                'TRACK_PATH_NORMAL', 'TRACK_PATH_HOLD', 'TRACK_PATH_LOST', 'TRACK_PATH_RECOVERY'):
     assert symbol in track_h and symbol in track_c, f'missing path symbol {symbol}'
@@ -70,9 +70,9 @@ assert 'track_row_white_pct' in track_c
 assert 'TRACK_WHITEOUT_ROW_PCT' in track_c
 assert 'TRACK_PATH_HOLD_MAX_MS' in track_c
 assert 'TRACK_PATH_RECOVERY_MS' in track_c
-for flag in ('track_cross_flag', 'track_island_flag', 'track_narrow_flag'):
-    assert flag in track_c, f'element detection removed: {flag}'
-    assert flag not in control_c, f'element directly interferes with controller: {flag}'
+for flag in ('track_narrow_flag',):
+    assert flag in track_c, f'narrow-course detection removed: {flag}'
+    assert flag not in control_c, f'course feature directly interferes with controller: {flag}'
 
 # Execution: continuous ratio is mixed using the current ramped speed.
 assert re.search(r'diff\s*=\s*ctrl_base_out_f\s*\*\s*ctrl_turn_ratio', control_c)
@@ -149,7 +149,7 @@ for now, valid in ((0, True), (60, True), (61, False), (180, False), (181, False
 
 print('PASS: GBK-compatible encoding and balanced C structures')
 print('PASS: no removed Ld/track/slew API references')
-print('PASS: source separation, whiteout, ms path states and retained element detection')
+print('PASS: source separation, whiteout, ms path states and narrow-course detection')
 print('PASS: continuous base_out mixer, startup 2.6/1.4 example and turn signs')
 print('PASS: RAW/AVG3/AVG5/EMA filter paths and independent safety hooks')
 print('PASS: incremental PI anti-windup model')

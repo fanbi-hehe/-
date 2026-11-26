@@ -19,7 +19,6 @@
 
 #include "code/track_view.h"
 #include "code/control.h"
-#include "code/element.h"
 
 static uint8 view_mode     = VIEW_DEFAULT_MODE;             // Legacy comment omitted after encoding cleanup.
 static uint8 view_div_cnt  = 0;                             // Legacy comment omitted after encoding cleanup.
@@ -242,9 +241,8 @@ static void view_draw_params (uint32 frame, uint32 fps)
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
-    sprintf(line, "BASE%3d RAT%5d C%u I%u ", (int)control_get_base_out(),
-            (int)control_get_turn_milli(), (unsigned)element_get_cross_state(),
-            (unsigned)element_get_island_state());
+    sprintf(line, "BASE%3d RAT%5d ", (int)control_get_base_out(),
+            (int)control_get_turn_milli());
     ips200_show_string(4, y, line);
 
     y += VIEW_TEXT_LINE;
@@ -293,16 +291,6 @@ static void view_draw_scan (void)
         view_point_safe((int16)view_sx(track_mid_fixed[i]), y, color_m);
     }
 
-    if(element_guidance.active && element_guidance.path_valid &&
-       (ELEMENT_ROUNDABOUT == element_guidance.type))
-    {
-        for(i = TRACK_LOOKAHEAD_MIN; i < TRACK_H; i += 2)
-        {
-            view_point_safe((int16)view_sx(element_path_mid[i]),
-                            (int16)view_sy((uint8)i), RGB565_CYAN);
-        }
-    }
-
     // Legacy comment omitted after encoding cleanup.
     y = (int16)view_sy(track_lookahead_row);
     for(i = 0; i < VIEW_IMG_W; i += 6)
@@ -311,17 +299,14 @@ static void view_draw_scan (void)
     }
 
     // Legacy comment omitted after encoding cleanup.
-    x = (int16)view_sx((element_guidance.active && element_guidance.path_valid &&
-                        (ELEMENT_ROUNDABOUT == element_guidance.type)) ?
-                       element_path_mid[track_lookahead_row] : track_mid_fixed[track_lookahead_row]);
+    x = (int16)view_sx(track_mid_fixed[track_lookahead_row]);
     view_point_safe((int16)(x - 3), (int16)(y - 3), RGB565_WHITE);
     view_point_safe((int16)(x + 3), (int16)(y - 3), RGB565_WHITE);
     view_point_safe((int16)(x - 3), (int16)(y + 3), RGB565_WHITE);
     view_point_safe((int16)(x + 3), (int16)(y + 3), RGB565_WHITE);
 
     // Legacy comment omitted after encoding cleanup.
-    dev = (element_guidance.active && element_guidance.path_valid) ?
-          element_guidance.dev : track_dev;
+    dev = track_dev;
     if(dev >  90) { dev =  90; }
     if(dev < -90) { dev = -90; }
 
@@ -363,17 +348,6 @@ static void view_draw_param_page (uint32 frame, uint32 fps)
     ips200_show_string(4, y, line);            y += 24;
 
     sprintf(line, "FRAME %5u  FPS %3u ", (unsigned)frame, (unsigned)fps);
-    ips200_show_string(4, y, line);            y += 24;
-
-    sprintf(line, "C%u/%3u I%u/%3u D%d ", (unsigned)element_get_cross_state(),
-            (unsigned)element_get_cross_confidence(), (unsigned)element_get_island_state(),
-            (unsigned)element_get_island_confidence(), (int)element_get_island_direction());
-    ips200_show_string(4, y, line);            y += 24;
-
-    sprintf(line, "EN%u/%u F%d A%u/%u X%u ", (unsigned)element_get_cross_enabled(),
-            (unsigned)element_get_island_enabled(), (int)element_get_forced_island_direction(),
-            (unsigned)element_observation.active_type, (unsigned)element_observation.active_state,
-            (unsigned)element_observation.exit_reason);
     ips200_show_string(4, y, line);
 }
 
@@ -427,4 +401,36 @@ void track_view_frame (uint32 frame, uint32 fps)
         view_draw_title(fps);
         view_draw_params(frame, fps);
     }
+}
+
+/*-------------------------------------------------------------------------------------------------------------------
+ * Dual-core display handoff.
+ * CPU0 publishes (frame, fps); CPU1 renders. The mailbox lives in CPU1's local
+ * DSPR, so the CPU1 polling loop does not generate SRI traffic.
+ *------------------------------------------------------------------------------------------------------------------*/
+static uint32 view_cpu1_seen_seq;
+
+void track_view_publish_frame (uint32 frame, uint32 fps)
+{
+    view_request.frame = frame;
+    view_request.fps   = fps;
+    view_request.seq   = view_request.seq + 1U;
+}
+
+void track_view_cpu1_init (void)
+{
+    /* Adopt whatever the mailbox currently holds: the first real publish will differ. */
+    view_cpu1_seen_seq = view_request.seq;
+}
+
+void track_view_cpu1_task (void)
+{
+    uint32 seq = view_request.seq;
+
+    if(seq == view_cpu1_seen_seq)
+    {
+        return;
+    }
+    view_cpu1_seen_seq = seq;
+    track_view_frame(view_request.frame, view_request.fps);
 }

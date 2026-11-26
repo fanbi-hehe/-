@@ -113,12 +113,12 @@ int core0_main(void)
     pit_ms_init(CCU60_CH0, ENCODER_SAMPLE_MS);                  // Legacy comment omitted after encoding cleanup.
     pit_ms_init(CCU60_CH1, 1);                                  // Legacy comment omitted after encoding cleanup.
 
-    cpu_wait_event_ready();         // Legacy comment omitted after encoding cleanup.
     ips200_full(RGB565_BLACK);                                  // Legacy comment omitted after encoding cleanup.
+    cpu_wait_event_ready();         // Legacy comment omitted after encoding cleanup.
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=cross 5=island 6=dir 7=ext 8=ff 9=plan Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 7=ext 8=ff 9=plan Z=log\r\n");
 
     while (TRUE)
     {
@@ -292,25 +292,12 @@ int core0_main(void)
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
-                printf("elem: cross=%u/%u island=%u/%u dir=%d LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu\r\n",
-                       (unsigned)element_observation.cross_state,
-                       (unsigned)element_observation.cross_confidence,
-                       (unsigned)element_observation.island_state,
-                       (unsigned)element_observation.island_confidence,
-                       (int)element_observation.island_direction,
+                printf("LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu\r\n",
                        (unsigned)track_lookahead_row,
                        (unsigned)control_get_auto_lookahead(),
                        (unsigned)control_get_limit_reason(),
                        (unsigned long)control_get_frame_dt_ms(),
                        (unsigned long)vision_track_us, (unsigned long)vision_track_us_max);
-                printf("enable C=%u I=%u force=%d active=%u/%u dist=%ld exit=%u inner=%u\r\n",
-                       (unsigned)element_get_cross_enabled(), (unsigned)element_get_island_enabled(),
-                       (int)element_get_forced_island_direction(),
-                       (unsigned)element_observation.active_type,
-                       (unsigned)element_observation.active_state,
-                       (long)element_observation.active_distance,
-                       (unsigned)element_observation.exit_reason,
-                       (unsigned)element_observation.island_inner_rows);
             }
             else if(ch == '[')
             {
@@ -326,22 +313,6 @@ int core0_main(void)
             {
                 control_toggle_auto_lookahead();
                 printf("autoLA=%u (RUN ignored)\r\n", (unsigned)control_get_auto_lookahead());
-            }
-            else if(ch == '4')
-            {
-                element_toggle_cross();
-                printf("cross_active=%u (IDLE toggle only)\r\n", (unsigned)element_get_cross_enabled());
-            }
-            else if(ch == '5')
-            {
-                element_toggle_island();
-                printf("island_active=%u (IDLE toggle only)\r\n", (unsigned)element_get_island_enabled());
-            }
-            else if(ch == '6')
-            {
-                element_cycle_island_direction();
-                printf("island_force=%d (0 auto, +1 right, -1 left)\r\n",
-                       (int)element_get_forced_island_direction());
             }
             else if(ch == '7')
             {
@@ -503,10 +474,14 @@ int core0_main(void)
             }
             control_vision_update();
 
+#if TRACK_VIEW_ON_CPU1
+            track_view_publish_frame(vision_frame, vision_fps);
+#else
             if((0 == mt9v03x_finish_flag) || (CTRL_RUN != control_get_state()))
             {
                 track_view_frame(vision_frame, vision_fps);
             }
+#endif
         }
         if((system_tick_ms - vision_last_tick) >= 500)          // Legacy comment omitted after encoding cleanup.
         {

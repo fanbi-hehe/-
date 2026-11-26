@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+"""Static checks for the V5.4 speed foundation after element removal.
+
+Windows PowerShell: python tests/v54_static_checks.py <repo-root>
+
+Cross and roundabout handling was removed on purpose: only the element
+interface (init/reset/update) remains and the controller runs the original
+deviation + trend law. These checks pin that decision down.
+"""
 import math
 import re
 import sys
@@ -36,122 +44,47 @@ def check_encoding_and_structure():
     print('PASS: GBK-compatible sources, balanced structures and no trigraph sequences')
 
 
-def check_feature_pipeline():
+def check_element_interface_only():
+    element_c = read_source('code/element.c')
+    element_h = read_source('code/element.h')
+    control = read_source('code/control.c')
     track = read_source('code/track.c')
-    element = read_source('code/element.c')
+    track_h = read_source('code/track.h')
     main = read_source('user/cpu0_main.c')
 
-    island = re.search(r'static void track_detect_island \(void\).*?\n\}', track, re.S).group(0)
-    require('track_reference_mid[y]' in island, 'Island must use saved road reference')
-    require('track_run_en[i] < track_mid[y]' not in island,
-            'Island must not use the old self-contradictory midpoint condition')
-    require('dir_votes' in island and 'island_direction' in island,
-            'Island direction voting is missing')
-    require('cross_ratio_max' in track and 'cross_span' in track,
-            'Cross geometric features are missing')
-    require('ELEMENT_CROSS_CONFIRM_MS' in element and 'ELEMENT_ISLAND_CONFIRM_MS' in element,
-            'Multi-frame confirmation is missing')
-    require('motor_set_duty' not in element and 'motor_brake' not in element,
+    for token in ('element_init', 'element_reset', 'element_update'):
+        require(token in element_h and token in element_c,
+                'Element lifecycle interface missing: ' + token)
+    require('element_guidance' not in element_c and 'element_guidance' not in element_h,
+            'Element guidance contract must be gone from the interface-only module')
+    require('ELEMENT_CROSS' not in element_h and 'ELEMENT_ISLAND' not in element_h,
+            'Element state enums must not remain in the header')
+    require('motor_set_duty' not in element_c and 'motor_brake' not in element_c,
             'Element module must never drive motors directly')
-    require('track_mid_fixed[y] =' not in element and 'track_mid_src[y] =' not in element,
-            'Virtual paths must not overwrite measured track history')
+
+    require('track_detect_island' not in track, 'Island detector must be removed')
+    require('track_cross_flag' not in track and 'track_cross_flag' not in track_h,
+            'Cross flag must be removed with the element feature')
+    require('track_reference_mid' not in track, 'Element-only reference mid must be removed')
+
+    require('element_guidance' not in control and 'CTRL_LIMIT_ELEMENT' not in control,
+            'Controller must not consume element guidance anymore')
+    require('ctrl_trend_ff * (float)track_trend' in control,
+            'Original raw-trend feedforward law must remain intact')
 
     order = [main.index('control_notify_frame();'), main.index('track_process();'),
              main.index('element_update(vision_frame, system_tick_ms,'),
              main.index('control_vision_update();')]
     require(order == sorted(order), 'Main frame pipeline order is invalid')
+    require('element_init();' in main, 'Element lifecycle hook must stay in main')
+    print('PASS: element module is interface-only and the original control law is restored')
+
+
+def check_frame_pipeline():
+    main = read_source('user/cpu0_main.c')
     require('if((0 == mt9v03x_finish_flag) || (CTRL_RUN != control_get_state()))' in main,
             'Display must yield to a newly completed frame')
-    print('PASS: feature geometry, frame pipeline and measured/virtual path separation')
-
-
-def check_active_cross():
-    element = read_source('code/element.c')
-    control = read_source('code/control.c')
-    header = read_source('code/element.h')
-    require('#define ELEMENT_CROSS_ACTIVE_DEFAULT   (0)' in header,
-            'Cross active guidance must default off')
-    for token in ('ELEMENT_CROSS_APPROACH', 'ELEMENT_CROSS_TRAVERSE', 'ELEMENT_CROSS_EXIT',
-                  'entry_dev', 'entry_trend', 'exit_dev', 'exit_trend',
-                  'ELEMENT_CROSS_TRAVERSE_MAX_MS', 'ELEMENT_CROSS_TRAVERSE_MAX_CNT'):
-        require(token in element, 'Missing cross active feature: ' + token)
-    require('element_guidance.active && element_guidance.path_valid' in control,
-            'Only confirmed valid element paths may override ordinary LOST handling')
-    require('element_guidance.active && element_guidance.stop_request' in control,
-            'Element abort must request a controlled stop')
-    require('ctrl_trend_ff * (float)track_trend' in control,
-            'Ordinary raw-trend feedforward must remain intact')
-
-    entry_dev, entry_trend = 20.0, 10.0
-    progress = 0.25
-    traverse_dev = entry_dev * (1.0 - progress)
-    traverse_trend = entry_trend * (1.0 - progress)
-    require(traverse_dev == 15.0 and traverse_trend == 7.5,
-            'Cross traverse must converge rather than freeze a fixed steering command')
-    exit_dev = traverse_dev + (5.0 - traverse_dev) * 0.5
-    require(exit_dev == 10.0, 'Cross exit must blend toward measured geometry')
-    print('PASS: cross entry snapshot, convergent traverse, measured exit blend and abort path')
-
-
-def island_target(direction, left, right, halfwidth, both=False):
-    if both:
-        return (left + right) // 2
-    return left + halfwidth if direction > 0 else right - halfwidth
-
-
-def check_active_island():
-    element = read_source('code/element.c')
-    header = read_source('code/element.h')
-    require('#define ELEMENT_ISLAND_ACTIVE_DEFAULT  (0)' in header,
-            'Island active guidance must default off')
-    for token in ('ELEMENT_ISLAND_APPROACH', 'ELEMENT_ISLAND_ENTER', 'ELEMENT_ISLAND_CIRCLE',
-                  'ELEMENT_ISLAND_EXIT', 'element_path_mid', 'last_inner_ms',
-                  'last_inner_distance', 'ELEMENT_ISLAND_INNER_LOSS_MS',
-                  'ELEMENT_ISLAND_INNER_LOSS_CNT', 'circle_start_distance'):
-        require(token in element, 'Missing island active feature: ' + token)
-    require('(int16)track_left[y] + element_island.halfwidth[y]' in element,
-            'Right island must offset from the left inner edge')
-    require('(int16)track_right[y] - element_island.halfwidth[y]' in element,
-            'Left island must offset from the right inner edge')
-    right = island_target(+1, 20, 167, 40)
-    left = island_target(-1, 20, 167, 40)
-    require(right == 60 and left == 127 and right + left == 187,
-            'Left/right island paths are not mirrored around the image')
-    require(island_target(+1, 40, 120, 40, both=True) == 80,
-            'Reliable two-edge rows must use the measured road center')
-    print('PASS: mirrored island paths, real two-edge center and inner-loss budgets')
-
-
-def candidate_model(confirm_ms, present_times, loss_ms=120):
-    state = 0
-    since = 0
-    last_seen = 0
-    confirmed_at = None
-    for now, present in present_times:
-        if present:
-            last_seen = now
-            if state == 0:
-                state = 1
-                since = now
-            elif state == 1 and now - since >= confirm_ms:
-                state = 2
-                if confirmed_at is None:
-                    confirmed_at = now
-        elif state != 0 and now - last_seen > loss_ms:
-            state = 0
-            since = now
-    return state, confirmed_at, last_seen
-
-
-def check_temporal_model():
-    state, confirmed, _ = candidate_model(60, [(0, 1), (20, 1), (40, 1), (60, 1)])
-    require(state == 2 and confirmed == 60, 'Cross 60 ms confirmation model failed')
-    state, confirmed, _ = candidate_model(80, [(0, 1), (20, 1), (40, 1), (60, 1), (80, 1)])
-    require(state == 2 and confirmed == 80, 'Island 80 ms confirmation model failed')
-    state, _, last_seen = candidate_model(60, [(0, 1), (60, 1), (100, 0), (220, 0), (221, 0)])
-    require(state == 0 and last_seen == 60,
-            'Candidate reset must preserve true last-seen time and expire after 120 ms')
-    print('PASS: confirmation, true feature-loss time and candidate expiry models')
+    print('PASS: vision runs before display when a new frame is ready')
 
 
 def slew_model(target, dt_ms, steps):
@@ -224,29 +157,56 @@ def check_observability():
     control = read_source('code/control.c')
     view = read_source('code/track_view.c')
     main = read_source('user/cpu0_main.c')
-    for field in ('cross_state', 'island_state', 'limit_reason', 'lookahead_row',
-                  'island_direction', 'frame_dt_ms'):
+    for field in ('limit_reason', 'lookahead_row', 'frame_dt_ms'):
         require(field in control, 'Missing log field: ' + field)
-    require('element_path_mid' in view and 'RGB565_CYAN' in view,
-            'Virtual island path must be visually distinct')
+    require('element_path_mid' not in view and 'RGB565_CYAN' not in view,
+            'Virtual element path display must be gone')
     require('IfxStm_getLower' in main and 'vision_track_us_max' in main,
             'Vision timing instrumentation is missing')
-    for command in ('element_toggle_cross', 'element_toggle_island',
-                    'element_cycle_island_direction', 'control_toggle_extended_speed',
-                    'control_toggle_ff_lut', 'control_toggle_speed_planner',
-                    'control_toggle_auto_lookahead'):
+    for command in ('control_toggle_extended_speed', 'control_toggle_ff_lut',
+                    'control_toggle_speed_planner', 'control_toggle_auto_lookahead'):
         require(command in main, 'Missing debug command: ' + command)
-    print('PASS: active-state logs, virtual-path display, timing and all debug commands')
+    require('element_toggle_cross' not in main and 'element_toggle_island' not in main,
+            'Element debug commands must be removed')
+    print('PASS: speed-foundation logs, timing and remaining debug commands')
+
+
+def check_dual_core_display():
+    lsl = read_source('Lcf_Tasking_Tricore_Tc.lsl', encoding='utf-8')
+    view = read_source('code/track_view.c')
+    view_h = read_source('code/track_view.h')
+    main = read_source('user/cpu0_main.c')
+    cpu1 = read_source('user/cpu1_main.c')
+
+    require('#define LCF_DEFAULT_HOST  LCF_CPU0' in lsl,
+            'Default data must live in the CPU0 DSPR')
+    require('#define LCF_USTACK1_SIZE    4k' in lsl,
+            'CPU1 render task needs a 4k user stack')
+    require('TRACK_VIEW_ON_CPU1' in view_h and '(1)' in view_h,
+            'CPU1 rendering must be the default path')
+    require('track_view_publish_frame(vision_frame, vision_fps);' in main,
+            'CPU0 must publish frames instead of drawing them')
+    require('track_view_frame(vision_frame, vision_fps);' in main,
+            'CPU0 fallback path must remain available')
+    require('#include "code/track_view.h"' in cpu1 and 'track_view_cpu1_task();' in cpu1,
+            'CPU1 must run the display task')
+    require('track_view_cpu1_init();' in cpu1,
+            'CPU1 must take the mailbox baseline before rendering')
+    require('view_request_t view_request;' in cpu1 and
+            '#pragma section all "cpu1_dsram"' in cpu1,
+            'Display mailbox must be defined in CPU1 local DSPR')
+    print('PASS: display rendered on CPU1, default data placed in CPU0 DSPR')
 
 
 def main():
-    checks = [check_encoding_and_structure, check_feature_pipeline, check_active_cross,
-              check_active_island, check_temporal_model, check_time_based_control,
-              check_speed_foundation, check_observability]
+    checks = [check_encoding_and_structure, check_element_interface_only,
+              check_frame_pipeline, check_time_based_control,
+              check_speed_foundation, check_observability,
+              check_dual_core_display]
     for check in checks:
         check()
-    print('PASS: all V5.4 active-element and speed-foundation checks')
-    print('NOTE: real shadow frames, lifted-wheel tests and on-car calibration remain required.')
+    print('PASS: V5.4 speed foundation without cross / roundabout handling')
+    print('NOTE: ADS/TASKING compilation and on-car speed calibration remain required.')
 
 
 if __name__ == '__main__':

@@ -31,7 +31,7 @@
 #define LCF_ISTACK0_SIZE    1k
 
 #define LCF_CSA1_SIZE       8k
-#define LCF_USTACK1_SIZE    2k
+#define LCF_USTACK1_SIZE    4k
 #define LCF_ISTACK1_SIZE    1k
 
 #define LCF_HEAP_SIZE       2k
@@ -40,8 +40,8 @@
 #define LCF_CPU1            1
 
 /*Un comment one of the below statements to enable CpuX DMI RAM to hold global variables*/
-/*#define LCF_DEFAULT_HOST  LCF_CPU0*/
-#define LCF_DEFAULT_HOST    LCF_CPU1
+#define LCF_DEFAULT_HOST  LCF_CPU0
+/*#define LCF_DEFAULT_HOST    LCF_CPU1*/
 
 #define LCF_DSPR1_START     0x60000000
 #define LCF_DSPR1_SIZE      120k

@@ -1,5 +1,4 @@
 #include "code/control.h"
-#include "code/element.h"
 #include <math.h>
 
 static volatile uint8 ctrl_state = CTRL_IDLE;
@@ -101,11 +100,8 @@ typedef struct
     uint8 confidence;
     uint8 white_rows;
     uint8 fault;
-    uint8 cross_state;
-    uint8 island_state;
     uint8 limit_reason;
     uint8 lookahead_row;
-    int8 island_direction;
     uint8 frame_dt_ms;
 } ctrl_log_struct;
 
@@ -239,11 +235,8 @@ static void ctrl_log_write (void)
     ctrl_log[i].confidence = track_path_confidence;
     ctrl_log[i].white_rows = track_whiteout_rows;
     ctrl_log[i].fault = ctrl_fault;
-    ctrl_log[i].cross_state = element_observation.cross_state;
-    ctrl_log[i].island_state = element_observation.island_state;
     ctrl_log[i].limit_reason = ctrl_limit_reason;
     ctrl_log[i].lookahead_row = track_lookahead_row;
-    ctrl_log[i].island_direction = element_observation.island_direction;
     ctrl_log[i].frame_dt_ms = (ctrl_frame_dt_ms > 255U) ? 255U : (uint8)ctrl_frame_dt_ms;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
@@ -593,7 +586,6 @@ void control_vision_update (void)
     uint32 now = system_tick_ms;
     uint32 dt_ms;
     uint8 path_state = track_path_state;
-    uint8 element_path = 0;
     int16 dev_sample = track_dev;
     int16 trend_sample = track_trend;
 
@@ -622,28 +614,9 @@ void control_vision_update (void)
         return;
     }
 
-    if(element_guidance.active && element_guidance.stop_request)
-    {
-        ctrl_base_f = 0.0f;
-        ctrl_turn_ratio = 0.0f;
-        ctrl_hold_ratio = 0.0f;
-        ctrl_dev_f = 0.0f;
-        ctrl_trend_f = 0.0f;
-        ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT_ABORT;
-        ctrl_last_path_state = track_path_state;
-        return;
-    }
-
     if(0 == ctrl_base_cmd)
     {
         path_state = TRACK_PATH_LOST;
-    }
-    else if(element_guidance.active && element_guidance.path_valid)
-    {
-        element_path = 1;
-        path_state = TRACK_PATH_NORMAL;
-        dev_sample = element_guidance.dev;
-        trend_sample = element_guidance.trend;
     }
 
     if((TRACK_PATH_HOLD == path_state) && (TRACK_PATH_HOLD != ctrl_last_path_state))
@@ -658,16 +631,8 @@ void control_vision_update (void)
         case TRACK_PATH_WHITEOUT_FOLLOW:
             ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
-            if(element_path)
-            {
-                target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
-                                ctrl_trend_ff * (float)trend_sample) * ctrl_steer_sign;
-            }
-            else
-            {
-                target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
-                                ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
-            }
+            target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
+                            ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
             ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
             if(TRACK_PATH_RECOVERY == path_state)
@@ -715,14 +680,6 @@ void control_vision_update (void)
         }
     }
 
-    if(element_guidance.active &&
-       (element_guidance.base_limit >= 0) &&
-       (ctrl_base_f > (float)element_guidance.base_limit))
-    {
-        ctrl_base_f = (float)element_guidance.base_limit;
-        ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
-    }
-    if(element_path) { ctrl_hold_ratio = ctrl_turn_ratio; }
     ctrl_auto_lookahead_update(now);
     ctrl_last_path_state = path_state;
 }
@@ -1024,12 +981,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,cross_state,island_state,limit_reason,lookahead_row,island_direction,frame_dt_ms\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1038,9 +995,7 @@ void control_log_dump (void)
                (int)log->duty_l, (int)log->duty_r,
                (unsigned)log->hold_ms, (unsigned)log->path_state,
                (unsigned)log->confidence, (unsigned)log->white_rows,
-               (unsigned)log->fault, (unsigned)log->cross_state,
-               (unsigned)log->island_state, (unsigned)log->limit_reason,
-               (unsigned)log->lookahead_row, (int)log->island_direction,
-               (unsigned)log->frame_dt_ms);
+               (unsigned)log->fault, (unsigned)log->limit_reason,
+               (unsigned)log->lookahead_row, (unsigned)log->frame_dt_ms);
     }
 }
