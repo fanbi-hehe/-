@@ -94,6 +94,7 @@ static void frame_dump_request (void)
     uint16 i;
     uint32 sum = 0;
     uint32 wait_ms;
+    const uint8 *src;
 
     if(CTRL_IDLE != control_get_state())
     {
@@ -113,9 +114,10 @@ static void frame_dump_request (void)
     }
     mt9v03x_finish_flag = 0;
 
+    src = (const uint8 *)mt9v03x_image;
     for(i = 0; i < MT9V03X_IMAGE_SIZE; i ++)
     {
-        uint8 v = mt9v03x_image[i];
+        uint8 v = src[i];
         frame_dump_image[i] = v;
         sum += v;
     }
