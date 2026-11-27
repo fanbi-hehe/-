@@ -168,7 +168,11 @@ def check_observability():
         require(command in main, 'Missing debug command: ' + command)
     require('element_toggle_cross' not in main and 'element_toggle_island' not in main,
             'Element debug commands must be removed')
-    print('PASS: speed-foundation logs, timing and remaining debug commands')
+    require('static uint8 frame_dump_image[MT9V03X_IMAGE_SIZE];' in main and
+            'debug_send_buffer(frame_dump_image, MT9V03X_IMAGE_SIZE);' in main and
+            "ch == '4'" in main,
+            'Full-frame dump command is missing')
+    print('PASS: speed-foundation logs, timing, remaining debug commands and frame dump')
 
 
 def check_dual_core_display():

@@ -79,10 +79,52 @@ static uint8  control_last_state = 0xFF;
 static uint32 vision_track_us = 0;
 static uint32 vision_track_us_max = 0;
 
+/* One-shot full-frame dump (188x120 grayscale). 22.5 KB in CPU0 DSPR. */
+static uint8 frame_dump_image[MT9V03X_IMAGE_SIZE];
+
 static uint32 vision_ticks_to_us(uint32 ticks)
 {
     return (uint32)((float)ticks * 1000000.0f / IfxStm_getFrequency(&MODULE_STM0));
 }                            // Legacy comment omitted after encoding cleanup.
+
+/* Send the current complete camera frame over the debug UART.
+ * IDLE only: one frame is ~22.5 KB, about 2 s at 115200 baud. */
+static void frame_dump_request (void)
+{
+    uint16 i;
+    uint32 sum = 0;
+    uint32 wait_ms;
+
+    if(CTRL_IDLE != control_get_state())
+    {
+        printf("frame dump: stop first (IDLE only)\r\n");
+        return;
+    }
+
+    printf("frame dump: waiting for frame...\r\n");
+    wait_ms = system_tick_ms;
+    while(0 == mt9v03x_finish_flag)
+    {
+        if((system_tick_ms - wait_ms) > 500U)
+        {
+            printf("frame dump: no frame\r\n");
+            return;
+        }
+    }
+    mt9v03x_finish_flag = 0;
+
+    for(i = 0; i < MT9V03X_IMAGE_SIZE; i ++)
+    {
+        uint8 v = mt9v03x_image[i];
+        frame_dump_image[i] = v;
+        sum += v;
+    }
+
+    printf("FRAME %u %u %lu\r\n", (unsigned)MT9V03X_W, (unsigned)MT9V03X_H,
+           (unsigned long)system_tick_ms);
+    debug_send_buffer(frame_dump_image, MT9V03X_IMAGE_SIZE);
+    printf("\r\nSUM %08lX\r\nEND\r\n", (unsigned long)sum);
+}
 
 int core0_main(void)
 {
@@ -118,7 +160,7 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 7=ext 8=ff 9=plan Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=frame 7=ext 8=ff 9=plan Z=log\r\n");
 
     while (TRUE)
     {
@@ -331,6 +373,10 @@ int core0_main(void)
             {
                 control_toggle_speed_planner();
                 printf("speed_planner=%u\r\n", (unsigned)control_get_speed_planner());
+            }
+            else if(ch == '4')
+            {
+                frame_dump_request();
             }
             else if((ch == 'n') || (ch == 'N'))
             {
