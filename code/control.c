@@ -103,11 +103,16 @@ typedef struct
     uint8 limit_reason;
     uint8 lookahead_row;
     uint8 frame_dt_ms;
+    int16 dev_raw;              // V5.4.2: 限幅前偏差
+    int16 ratio_raw;            // V5.4.2: 三项合成、比例限幅之前的目标(千分)
+    uint8 w_est;                // V5.4.2: 本帧全局宽度估计
+    uint8 la_src;               // V5.4.2: 前瞻行中线来源
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
 static uint16 ctrl_log_index = 0;
 static uint16 ctrl_log_total = 0;
+static int16  ctrl_ratio_raw_milli = 0;   // V5.4.2: 限幅前目标比例
 
 static float ctrl_absf (float v)
 {
@@ -238,6 +243,10 @@ static void ctrl_log_write (void)
     ctrl_log[i].limit_reason = ctrl_limit_reason;
     ctrl_log[i].lookahead_row = track_lookahead_row;
     ctrl_log[i].frame_dt_ms = (ctrl_frame_dt_ms > 255U) ? 255U : (uint8)ctrl_frame_dt_ms;
+    ctrl_log[i].dev_raw = track_dev_raw;
+    ctrl_log[i].ratio_raw = ctrl_ratio_raw_milli;
+    ctrl_log[i].w_est = track_debug_w_est;
+    ctrl_log[i].la_src = track_debug_la_src;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -589,6 +598,7 @@ void control_vision_update (void)
     int16 dev_sample = track_dev;
     int16 trend_sample = track_trend;
 
+    ctrl_ratio_raw_milli = 0;
     if(0 == ctrl_last_vision_ms) { dt_ms = 20U; }
     else { dt_ms = now - ctrl_last_vision_ms; }
     ctrl_last_vision_ms = now;
@@ -633,6 +643,7 @@ void control_vision_update (void)
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
             target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
                             ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
+            ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
             if(TRACK_PATH_RECOVERY == path_state)
@@ -655,6 +666,7 @@ void control_vision_update (void)
             float progress = elapsed / (float)TRACK_PATH_HOLD_MAX_MS;
             float scale = 1.0f - (1.0f - CTRL_WHITEOUT_MIN_SCALE) * progress;
             ctrl_base_f = (float)ctrl_base_cmd * scale;
+            ctrl_ratio_raw_milli = ctrl_round_i16(ctrl_hold_ratio * scale * 1000.0f);
             ctrl_ratio_limited(ctrl_hold_ratio * scale, dt_ms);
             ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
             break;
@@ -981,12 +993,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -996,6 +1008,8 @@ void control_log_dump (void)
                (unsigned)log->hold_ms, (unsigned)log->path_state,
                (unsigned)log->confidence, (unsigned)log->white_rows,
                (unsigned)log->fault, (unsigned)log->limit_reason,
-               (unsigned)log->lookahead_row, (unsigned)log->frame_dt_ms);
+               (unsigned)log->lookahead_row, (unsigned)log->frame_dt_ms,
+               (int)log->dev_raw, (int)log->ratio_raw,
+               (unsigned)log->w_est, (unsigned)log->la_src);
     }
 }

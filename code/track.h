@@ -69,6 +69,7 @@
 // V5.4.2 诊断量: 用于判断中线跳变是否来自全局 w_est 和单边补线
 extern uint8 track_debug_w_est;                 // 本帧用于单边补线的全局最大宽度
 extern uint8 track_debug_la_src;                // 本帧前瞻行中线的来源(TRACK_MID_xxx)
+extern int16 track_dev_raw;                     // 帧间限幅之前的原始偏差
 
 typedef enum
 {

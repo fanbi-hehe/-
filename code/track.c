@@ -60,6 +60,7 @@ uint8 track_near_rows = 0;
 // V5.4.2: 帧间限幅 / WFOL 趋势衰减 / 诊断量
 uint8 track_debug_w_est   = 0;
 uint8 track_debug_la_src  = 0;
+int16 track_dev_raw       = 0;              // V5.4.2: 限幅前的原始偏差(日志用)
 static uint8 track_sample_last_src = 0;
 static int16 track_dev_lim         = 0;
 static uint8 track_dev_lim_valid   = 0;
@@ -1053,6 +1054,8 @@ static void track_deviation (void)
 
     // V5.4.2: dev 帧间限幅. 只在真实测量类状态下生效;
     // HOLD/LOST 本来就用冻结值或归零, 不参与限幅, 并清掉限幅状态以便重新对齐.
+    track_dev_raw = dev;                        // V5.4.2: 限幅前快照
+
     if((TRACK_PATH_NORMAL == track_path_state) ||
        (TRACK_PATH_RECOVERY == track_path_state) ||
        (TRACK_PATH_WHITEOUT_FOLLOW == track_path_state))
