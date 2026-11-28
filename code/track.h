@@ -80,13 +80,17 @@
 #define TRACK_W_A_ABS_MAX       (4000U)         // a*1000 ¾ø¶ÔÉÏÏŞ
 #define TRACK_W_A_RATCHET_LO    (50U)           // ÒÑÓĞĞ§Ê±Ïà¶Ôµ±Ç°ÖµÔÊĞíµÄÏÂÑØ(%)
 #define TRACK_W_A_RATCHET_HI    (200U)          // ÉÏÑØ(%)
-#define TRACK_W_A_CONFIRM       (3U)            // Ê×´ÎÈ·¶¨ a ĞèÒªÁ¬ĞøÒ»ÖÂµÄÖ¡Êı
+#define TRACK_W_A_CONFIRM       (3U)            // Ê×´ÎÈ·¶¨ a ĞèÒª 3 ´Î»¥ÏàÒ»ÖÂµÄÓĞĞ§¹Û²â(²»ÒªÇóÏàÁÚÖ¡)
 #define TRACK_W_A_LP_DEN        (8U)            // a µÄÒ»½×µÍÍ¨·ÖÄ¸
 #define TRACK_W_SPAN_MIN        (20)            // (y - v_vp) ÏÂÏŞ, ·ÀÖ¹Ô¶´¦³ıĞ¡Êı
 #define TRACK_W_ROW_MIN         (10)            // ²ÎÓëÄâºÏµÄµ¥ĞĞ¿í¶ÈÏÂÏŞ
 #define TRACK_W_FIT_MIN_ROWS    (10U)           // ²ÎÓëÄâºÏµÄ×îÉÙÓĞĞ§ĞĞÊı
 #define TRACK_W_FIT_MIN_PCT     (80U)           // ²Ğ²îºÏ¸ñĞĞÕ¼±ÈÃÅ¼÷(%), ²»¹ıÔò²»¸üĞÂ a
 #define TRACK_W_MIN_PX          (3U)            // ÖğĞĞ¿í¶ÈÏÂÏŞ
+// V5.4.4: Ä£ĞÍ¿íµÄÉÏÏŞÖ»ÓÃÀ´"´æµÃ½ø uint8 µÄ track_half_width[]"(480>>1 = 240), ²»ÊÇÎïÀíÔ¼Êø¡£
+// ÒÔÇ°ÎóÓÃ TRACK_W-2 µ±ÉÏÏŞ, µÈÓÚ°Ñ"ÕûÌõÂ·ÃæµÄÍ¶Ó°¿í¶È"µ±³É"»­ÃæÀïÄÜ¿´µ½µÄÏñËØÊı",
+// ½ü´¦ĞĞÒò´Ë±»Ñ¹µô 13~33 px; ¶ø a Ò»µ©³¬¹ı 1720, uint8 »¹»áÔÚµ×ĞĞ»ØÈÆ(1800 -> 268 -> 12)¡£
+#define TRACK_W_MODEL_MAX       (480U)
 
 //====================================================2c. V5.4.4 ¿ª¿Ú(¼¸ºÎÊ§Ğ§)¹Û²â====================================
 // ÉÏÃæµÄÍ¸ÊÓÄ£ĞÍ¸øÁËÁ½Ñù¶«Î÷: Ò»ÊÇÖğĞĞ°ë¿í, ¶şÊÇ"ÕâÒ»Ö¡Ïñ²»ÏñÒ»Ìõ¶¨¿íÈüµÀ"µÄÅĞ¾İ.
@@ -123,10 +127,11 @@ extern int8  track_open_side;                   // ÕÅ¿ªÆ«Ïò: +1 ÓÒ²à³ö½ç, -1 ×ó²
 #define TRACK_W_SKIP_OPEN_ROWS  (8U)            // ÉÏÒ»Ö¡ÕÅ¿ªĞĞÊı >= ´ËÖµÔò±¾Ö¡²»¸üĞÂ a
 
 // V5.4.2/V5.4.3 Õï¶ÏÁ¿
-extern uint8  track_debug_w_est;                // V5.4.3 Æğ: Ç°Õ°ĞĞµÄÆÚÍû¿í¶È(px)
+extern uint16 track_debug_w_est;                // V5.4.4 Æğ: Ç°Õ°ĞĞµÄÆÚÍû¿í¶È(px), ¿É³¬»­Ãæ¿í, ×î´ó 480
 extern uint8  track_debug_la_src;               // ±¾Ö¡Ç°Õ°ĞĞÖĞÏßµÄÀ´Ô´(TRACK_MID_xxx)
 extern uint16 track_debug_w_a_milli;            // ±¾Ö¡Êµ¼ÊÊ¹ÓÃµÄ a*1000
 extern uint8  track_debug_w_fit;                // ±¾Ö¡ÄâºÏºÏ¸ñĞĞÕ¼±È(%), 0 = ±¾Ö¡Î´¸üĞÂ
+extern uint8  track_debug_w_valid;              // 1 = ±¾Ö¡µÄ a ÒÑ±»ÊµÖ¡È·ÈÏ; 0 = ÈÔÔÚÓÃÄ¬ÈÏ a
 extern int16  track_dev_raw;                    // Ö¡¼äÏŞ·ùÖ®Ç°µÄÔ­Ê¼Æ«²î
 
 typedef enum

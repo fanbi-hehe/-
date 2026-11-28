@@ -58,7 +58,7 @@ uint8 track_far_rows = 0;
 uint8 track_near_rows = 0;
 
 // V5.4.2: 帧间限幅 / WFOL 趋势衰减 / 诊断量
-uint8 track_debug_w_est   = 0;
+uint16 track_debug_w_est   = 0;                 // V5.4.4: 前瞻行期望宽度, 可超过画面宽(最大 480)
 uint8 track_debug_la_src  = 0;
 int16 track_dev_raw       = 0;              // V5.4.2: 限幅前的原始偏差(日志用)
 static uint8 track_sample_last_src = 0;
@@ -69,10 +69,11 @@ static int16 track_wfol_trend_hold = 0;
 // V5.4.3: 宽度模型 w(y) = a*(y - v_vp)
 uint16 track_debug_w_a_milli = TRACK_W_A_DEFAULT;
 uint8  track_debug_w_fit     = 0;
+uint8  track_debug_w_valid   = 0;                   // V5.4.4: 本帧的 a 是否已被实帧确认(1=已确认)
 static uint16 track_w_a_milli = TRACK_W_A_DEFAULT;  // a*1000, 赛道上近似常量
 static uint8  track_w_a_valid = 0;                  // 1 = 已由实帧拟合确定
 static uint16 track_w_a_pending = 0;                // 首次确定期间的一致值
-static uint8  track_w_a_hits = 0;                   // 连续一致帧数
+static uint8  track_w_a_hits = 0;                   // 已累计的"互相一致的有效观测"次数(不要求相邻帧)
 static uint16 track_w_ratio[TRACK_H];               // 逐行的 a 独立估计(中位数用)
 
 // V5.4.4: 开口(几何失效)观测. 只算量, 不判决, 判决在 element.c
@@ -87,6 +88,8 @@ int8  track_open_side  = 0;
 static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
 static uint8  track_run_en[TRACK_MAX_RUNS];
+
+static void track_geometry_scan (uint16 a_milli);   // V5.4.4: 开口扫描(要看本帧边线, 提前声明)
 
 static uint8 track_row_white_pct (const uint8 *row, uint8 thr)
 {
@@ -490,6 +493,9 @@ static void track_width_model (void)
     uint16 a_fit;
     int16  y, span;
 
+    // V5.4.4: 先用当前 a 把本帧的开口量算出来, 下面的"开口帧不学 a"才用得上同一帧的结果
+    track_geometry_scan(track_w_a_milli);
+
     for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
     {
         if(TRACK_MID_BOTH_MEASURED != track_mid_src[y])             { continue; }
@@ -579,7 +585,10 @@ static void track_width_model (void)
     }
     else if((a_fit >= TRACK_W_A_ABS_MIN) && (a_fit <= TRACK_W_A_ABS_MAX))
     {
-        // 首次确定: 要求连续 TRACK_W_A_CONFIRM 帧互相一致(±15%), 单帧观测不当真理。
+        // 首次确定: 要求 TRACK_W_A_CONFIRM(3) 次互相一致(±15%)的**有效观测**, 单帧观测不当真理。
+        // 注意"有效"两个字: 有效行不足/拟合不合格/开口帧/棘轮拒绝都会直接 return, 这时的命中计数
+        // 不清零 —— 也就是不要求这 3 次相邻。a 是安装常量(换车/换杆高才变), 允许中间隔几帧更抗单帧噪声;
+        // 若要求严格相邻, 一次坏帧就要从头数, 首次标定反而更慢。
         // 通过后直写, 不做低通; 电源重启会把 a 复位成默认值, 需要重标时就用断电。
         if((track_w_a_hits > 0) &&
            (a_fit >= (uint16)(((uint32)track_w_a_pending * 85U) / 100U)) &&
@@ -617,10 +626,11 @@ static void track_complete (void)
 {
     int16 y;
     int16 span;
-    uint8 w_row;
+    uint16 w_row;
 
     track_width_model();
     track_debug_w_a_milli = track_w_a_milli;
+    track_debug_w_valid   = track_w_a_valid;
 
     for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
     {
@@ -630,9 +640,14 @@ static void track_complete (void)
         span = (int16)(y - (int16)TRACK_W_VVP);
         if(span < TRACK_W_SPAN_MIN) { span = TRACK_W_SPAN_MIN; }
 
-        w_row = (uint8)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
-        if(w_row < TRACK_W_MIN_PX)  { w_row = TRACK_W_MIN_PX; }
-        if(w_row > (TRACK_W - 2))   { w_row = TRACK_W - 2; }
+        // V5.4.4: 模型宽是"整条路面在图像平面上的投影长度", 不是"画面里能看到的像素数",
+        // 所以不能用 TRACK_W-2 当上限 —— 近处行本来就该超过画面宽(y=95 时约 213 px, y=119 时约 253 px),
+        // 压到 186 会让半宽少 13~33 px, 单边补线把中线往实测边拉。
+        // 原先写成 uint8 还有个更硬的问题: a=1800 时 y=119 处 268 会回绕成 12, 半宽变成 6。
+        // 现在用 uint16 算, 上限只作为"存进 uint8 数组"的守卫, 不是物理约束。
+        w_row = (uint16)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
+        if(w_row < TRACK_W_MIN_PX)   { w_row = TRACK_W_MIN_PX; }
+        if(w_row > TRACK_W_MODEL_MAX) { w_row = TRACK_W_MODEL_MAX; }
         track_half_width[y] = (uint8)(w_row >> 1);
 
         // Unknown full-white rows keep only the display continuation. They never become centered measurements.
@@ -667,22 +682,26 @@ static void track_complete (void)
 
         if(la < TRACK_ROI_TOP) { la = TRACK_ROI_TOP; }
         if(la > (TRACK_H - 1)) { la = TRACK_H - 1; }
-        track_debug_w_est = (uint8)(track_half_width[la] << 1);
+        track_debug_w_est = (uint16)((uint16)track_half_width[la] * 2U);
     }
 }
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     开口(几何失效)扫描
 // 返回参数     void
-// 备注信息     在 track_complete() 之后跑, 因为要用它填好的 track_half_width[] 当"这一行本该多宽".
-//              逐行只问一个问题: 实测宽度是不是明显超过模型宽度, 或者整行已经全白?
+// 参数说明     a_milli         本次计算用的 a*1000
+// 备注信息     逐行只问一个问题: 实测宽度是不是明显超过模型宽度, 或者整行已经全白?
 //              超过就是"这一行张开". 贴边行的跨度只是真实宽度的下界(另一边被画面切掉),
 //              所以贴边行一样按张开算 —— 下界都已经超了, 真实只会更宽。
 //              逐行的结果汇总成六个帧级量, 供 element.c 做时间维判决。
 //              这里刻意不做任何"是不是十字/环岛"的判断: 单帧几何分不出两者,
 //              能分的是"开了多久、朝哪边开", 那是 element.c 的事。
+//
+//              a 由参数传入而不是读 track_half_width[], 是为了能在 track_width_model()
+//              更新 a 之前就先把本帧的开口量算出来 —— 否则"用开口量闸住 a"就变成用
+//              上一帧的开口量闸这一帧(差一帧)。
 //-------------------------------------------------------------------------------------------------------------------
-static void track_geometry_scan (void)
+static void track_geometry_scan (uint16 a_milli)
 {
     int16 y;
     uint8 rows = 0;
@@ -695,11 +714,15 @@ static void track_geometry_scan (void)
 
     for(y = TRACK_OPEN_ROW_HI; y >= TRACK_OPEN_ROW_LO; y --)
     {
-        uint8 w_model = (uint8)(track_half_width[y] << 1);
+        int16  span_a = (int16)(y - (int16)TRACK_W_VVP);
+        uint16 w_model;
         uint8 is_open = 0;
         uint8 pct = 0;
         uint8 l_clip;
         uint8 r_clip;
+
+        if(span_a < TRACK_W_SPAN_MIN) { span_a = TRACK_W_SPAN_MIN; }
+        w_model = (uint16)(((uint32)a_milli * (uint16)span_a) / 1000U);
 
         if(TRACK_MID_WHITEOUT == track_mid_src[y])
         {
@@ -1406,7 +1429,7 @@ void track_process (void)
 
     track_edges();
     track_complete();
-    track_geometry_scan();                      // V5.4.4: 开口观测, 用 track_complete 填好的模型宽
+    track_geometry_scan(track_w_a_milli);       // V5.4.4: 用本帧最终 a 再算一次, 发布给 element.c 与日志
     track_limit_slew();
     track_smooth_mid();
     track_resample();

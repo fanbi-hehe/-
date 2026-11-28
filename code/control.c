@@ -110,10 +110,11 @@ typedef struct
     uint8 frame_dt_ms;
     int16 dev_raw;              // V5.4.2: 限幅前偏差
     int16 ratio_raw;            // V5.4.2: 三项合成、比例限幅之前的目标(千分)
-    uint8 w_est;                // V5.4.2: 本帧全局宽度估计(V5.4.3 起=前瞻行期望宽度)
+    uint16 w_est;               // V5.4.2: 本帧全局宽度估计(V5.4.4 起=前瞻行期望宽度, 可超 255)
     uint8 la_src;               // V5.4.2: 前瞻行中线来源
     uint16 w_a_milli;           // V5.4.3: 宽度模型 a*1000
     uint8 w_fit;                // V5.4.3: 本帧拟合合格行占比(%), 0=未更新
+    uint8 w_valid;              // V5.4.4: a 是否已被实帧确认(0=还在用默认值)
     // V5.4.4: 元素层（把观测和判决压成 4 B，dsram0 只够这么用）
     //   el: bit0-1 state | bit2-3 type | bit4-5 open_side(+1) | bit6 active | bit7 open_white>0
     uint8 el;
@@ -262,6 +263,7 @@ static void ctrl_log_write (void)
     ctrl_log[i].la_src = track_debug_la_src;
     ctrl_log[i].w_a_milli = track_debug_w_a_milli;
     ctrl_log[i].w_fit = track_debug_w_fit;
+    ctrl_log[i].w_valid = track_debug_w_valid;
     ctrl_log[i].el = (uint8)((element_guidance.state & 0x03U) |
                              ((element_guidance.type & 0x03U) << 2) |
                              ((uint8)((int16)track_open_side + 1) << 4) |
@@ -1037,12 +1039,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,el,open_rows,open_pct,open_run\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1056,6 +1058,7 @@ void control_log_dump (void)
                (int)log->dev_raw, (int)log->ratio_raw,
                (unsigned)log->w_est, (unsigned)log->la_src,
                (unsigned)log->w_a_milli, (unsigned)log->w_fit,
+               (unsigned)log->w_valid,
                (unsigned)log->el, (unsigned)log->open_rows,
                (unsigned)log->open_pct, (unsigned)log->open_run);
     }
