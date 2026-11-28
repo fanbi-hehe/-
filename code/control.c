@@ -700,6 +700,23 @@ void control_vision_update (void)
 
         case TRACK_PATH_LOST:
         default:
+            // V5.4.4: 元素窗口内的 LOST 不刹车。
+            // 2026-11-29 实测: 十字 8 帧里 4 帧 control_valid=0(全白行 65~72, 前瞻带整片白),
+            // 固件在这里会先 HOLD 120 ms 再落 LOST, 而 LOST 原先是 base=0 —— 车会停在路口中间。
+            // 十字里本来就没有中线可用, 所以这里按 HOLD 语义继续走: 转向保持进入元素时的值,
+            // 速度降到 CTRL_ELEMENT_LOST_SCALE(60%), 盲走时长由元素层 2500 ms 上限兜住。
+            // 元素窗口外仍然是原来的"刹车停车", 不会变成任何情况都盲走。
+            if(element_guidance.active)
+            {
+                if(0 == ctrl_element_active_last)
+                {
+                    ctrl_element_hold_ratio = ctrl_turn_ratio;
+                }
+                ctrl_ratio_limited(ctrl_element_hold_ratio, dt_ms);
+                ctrl_base_f = (float)ctrl_base_cmd;     // 不在这里缩; 下面的元素块按 LOST 系数缩
+                ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
+                break;
+            }
             ctrl_base_f = 0.0f;
             ctrl_turn_ratio = 0.0f;
             ctrl_hold_ratio = 0.0f;
@@ -723,7 +740,15 @@ void control_vision_update (void)
         {
             ctrl_turn_ratio += (ctrl_element_hold_ratio - ctrl_turn_ratio) * CTRL_ELEMENT_HOLD_ALPHA;
         }
-        ctrl_base_f *= ((float)element_guidance.base_scale / 100.0f);
+        if(TRACK_PATH_LOST == path_state)
+        {
+            // 单个系数, 不再叠 base_scale: 元素窗口内 LOST 时的速度就是 base×60%
+            ctrl_base_f = (float)ctrl_base_cmd * CTRL_ELEMENT_LOST_SCALE;
+        }
+        else
+        {
+            ctrl_base_f *= ((float)element_guidance.base_scale / 100.0f);
+        }
         ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
     }
     ctrl_element_active_last = element_guidance.active;

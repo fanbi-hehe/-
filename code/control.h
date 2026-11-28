@@ -70,6 +70,7 @@
 #define CTRL_SPEED_EMA_ALPHA    (0.40f)
 #define CTRL_LOG_SIZE           (448)       // V5.4.4: 448 x 51 B = 22.8 KB = 9.0 s, 比 V5.4.3 的 24 KB 还小
 #define CTRL_ELEMENT_HOLD_ALPHA (0.35f)     // V5.4.4: 元素开口内每帧向"进入时的转向"收敛的比例
+#define CTRL_ELEMENT_LOST_SCALE (0.60f)     // V5.4.4: 元素窗口内判 LOST 时的速度系数(不再刹车, 见 control.c LOST 分支)
 #define VISION_UART_DEBUG       (0)
 
 typedef enum

@@ -44,7 +44,7 @@ OPEN_CLEAR_MS = 60
 RING_ENTER_MS = 250
 RING_SIDE_VOTES = 3
 RING_CLEAR_MS = 100
-RING_MAX_MS = 2500
+RING_MAX_MS = 4000
 COOLDOWN_MS = 300
 OPEN_BASE_SCALE = 85
 RING_BASE_SCALE = 78
@@ -236,7 +236,7 @@ def selftest():
     expect('只有远端张开 = 不触发', trace, STATE_NONE)
 
     # 超时：一直开着也要在 RING_MAX_MS 左右退出一次
-    trace = synthetic([(10, 4, 1, 20)] * 200)
+    trace = synthetic([(10, 4, 1, 20)] * 300)
     exits = [t for i, t in enumerate(trace) if i > 0 and trace[i - 1][0] != STATE_NONE and t[0] == STATE_NONE]
     print('  %-46s %s' % ('无限开口一定有退出', 'OK' if exits else 'FAIL'))
     ok = ok and bool(exits)
