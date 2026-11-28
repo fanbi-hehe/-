@@ -28,7 +28,7 @@
 
 //====================================================2. 参数==========================================================
 #define TRACK_LOOKAHEAD_ROW     (60)                    // 默认前瞻行, 越小看近处、越大看远处（低机位太远只剩细缝, 噪声大）
-#define TRACK_LOOKAHEAD_MIN     (45)                    // 动态前瞻行的下限
+#define TRACK_LOOKAHEAD_MIN     (25)                    // 动态前瞻行的下限
 #define TRACK_LOOKAHEAD_MAX     (95)                    // 动态前瞻行的上限
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
 #define TRACK_MAX_WIDTH         (150)                   // 宽于此宽度视为无效宽道, 不参与半宽估计
@@ -66,10 +66,34 @@
 #define TRACK_WFOL_TREND_DECAY_NUM     (97)      // 每个控制帧保留 97/100
 #define TRACK_WFOL_TREND_DECAY_DEN     (100)
 
-// V5.4.2 诊断量: 用于判断中线跳变是否来自全局 w_est 和单边补线
-extern uint8 track_debug_w_est;                 // 本帧用于单边补线的全局最大宽度
-extern uint8 track_debug_la_src;                // 本帧前瞻行中线的来源(TRACK_MID_xxx)
-extern int16 track_dev_raw;                     // 帧间限幅之前的原始偏差
+//====================================================2b. V5.4.3 宽度模型==============================================
+// w(y) = a * (y - v_vp)
+//   针孔相机 + 水平地面 + 定宽赛道 => 每行像素宽度对行号是仿射的, 不是"随行粗略变化".
+//   v5.4.2 及以前用一个全局最大宽度铺满 120 行, 等于"用与行无关的量补与行相关的几何";
+//   误差随行号单调增大, 在 LA 行附近最大(实测中位 30 px).
+//   v_vp = 消失点行号, 只由俯角决定, 当常量;
+//   a    = W*cos(theta)/h, 由赛道宽度/相机高度/俯角合成, 每帧用"双边实测行"估一次.
+//   2026-11-28 实帧拟合: a≈1.67~1.78, v_vp≈-27~-33 (5 帧环岛/R2>0.99), 故默认 1.70 / -30.
+#define TRACK_W_VVP             (-30)           // 消失点行号(图像坐标, 允许在画面外)
+#define TRACK_W_A_DEFAULT       (1700U)         // a*1000 默认值(标定量), 首次成功拟合前使用
+#define TRACK_W_A_ABS_MIN       (300U)          // a*1000 绝对下限
+#define TRACK_W_A_ABS_MAX       (4000U)         // a*1000 绝对上限
+#define TRACK_W_A_RATCHET_LO    (50U)           // 已有效时相对当前值允许的下沿(%)
+#define TRACK_W_A_RATCHET_HI    (200U)          // 上沿(%)
+#define TRACK_W_A_CONFIRM       (3U)            // 首次确定 a 需要连续一致的帧数
+#define TRACK_W_A_LP_DEN        (8U)            // a 的一阶低通分母
+#define TRACK_W_SPAN_MIN        (20)            // (y - v_vp) 下限, 防止远处除小数
+#define TRACK_W_ROW_MIN         (10)            // 参与拟合的单行宽度下限
+#define TRACK_W_FIT_MIN_ROWS    (10U)           // 参与拟合的最少有效行数
+#define TRACK_W_FIT_MIN_PCT     (80U)           // 残差合格行占比门槛(%), 不过则不更新 a
+#define TRACK_W_MIN_PX          (3U)            // 逐行宽度下限
+
+// V5.4.2/V5.4.3 诊断量
+extern uint8  track_debug_w_est;                // V5.4.3 起: 前瞻行的期望宽度(px)
+extern uint8  track_debug_la_src;               // 本帧前瞻行中线的来源(TRACK_MID_xxx)
+extern uint16 track_debug_w_a_milli;            // 本帧实际使用的 a*1000
+extern uint8  track_debug_w_fit;                // 本帧拟合合格行占比(%), 0 = 本帧未更新
+extern int16  track_dev_raw;                    // 帧间限幅之前的原始偏差
 
 typedef enum
 {

@@ -105,8 +105,10 @@ typedef struct
     uint8 frame_dt_ms;
     int16 dev_raw;              // V5.4.2: 限幅前偏差
     int16 ratio_raw;            // V5.4.2: 三项合成、比例限幅之前的目标(千分)
-    uint8 w_est;                // V5.4.2: 本帧全局宽度估计
+    uint8 w_est;                // V5.4.2: 本帧全局宽度估计(V5.4.3 起=前瞻行期望宽度)
     uint8 la_src;               // V5.4.2: 前瞻行中线来源
+    uint16 w_a_milli;           // V5.4.3: 宽度模型 a*1000
+    uint8 w_fit;                // V5.4.3: 本帧拟合合格行占比(%), 0=未更新
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -247,6 +249,8 @@ static void ctrl_log_write (void)
     ctrl_log[i].ratio_raw = ctrl_ratio_raw_milli;
     ctrl_log[i].w_est = track_debug_w_est;
     ctrl_log[i].la_src = track_debug_la_src;
+    ctrl_log[i].w_a_milli = track_debug_w_a_milli;
+    ctrl_log[i].w_fit = track_debug_w_fit;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -993,12 +997,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1010,6 +1014,7 @@ void control_log_dump (void)
                (unsigned)log->fault, (unsigned)log->limit_reason,
                (unsigned)log->lookahead_row, (unsigned)log->frame_dt_ms,
                (int)log->dev_raw, (int)log->ratio_raw,
-               (unsigned)log->w_est, (unsigned)log->la_src);
+               (unsigned)log->w_est, (unsigned)log->la_src,
+               (unsigned)log->w_a_milli, (unsigned)log->w_fit);
     }
 }

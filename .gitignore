@@ -21,3 +21,8 @@ desktop.ini
 *.tmp
 # ADS/CCS 启动配置（本机生成，不入库）
 *.launch
+
+# 离线工具生成的中间结果（报告/对比图请放到 docs/记录/）
+tools/out/
+__pycache__/
+*.pyc

@@ -66,6 +66,15 @@ static int16 track_dev_lim         = 0;
 static uint8 track_dev_lim_valid   = 0;
 static int16 track_wfol_trend_hold = 0;
 
+// V5.4.3: 宽度模型 w(y) = a*(y - v_vp)
+uint16 track_debug_w_a_milli = TRACK_W_A_DEFAULT;
+uint8  track_debug_w_fit     = 0;
+static uint16 track_w_a_milli = TRACK_W_A_DEFAULT;  // a*1000, 赛道上近似常量
+static uint8  track_w_a_valid = 0;                  // 1 = 已由实帧拟合确定
+static uint16 track_w_a_pending = 0;                // 首次确定期间的一致值
+static uint8  track_w_a_hits = 0;                   // 连续一致帧数
+static uint16 track_w_ratio[TRACK_H];               // 逐行的 a 独立估计(中位数用)
+
 //====================================================内部缓存========================================================
 static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
@@ -458,45 +467,157 @@ static void track_edges (void)
 
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     单边补线 + 半宽估计（两趟）
+// 函数简介     宽度模型 w(y)=a*(y-v_vp) 的参数 a 估计
 // 返回参数     void
-// 备注信息     第一趟先统计"见过的最大合理宽度" w_est, 第二趟再逐行补线。
-//              不能一边补线一边统计: 由下往上扫时底部几行左右都贴边(宽度被裁),
-//              会先撞上兜底值把 w_est 永久设成画面半宽, 等扫到上面真正的宽度时已经晚了,
-//              结果就是补出来的中线在某一列突然横跳一大截。
+// 备注信息     只用"双边都实测且未贴边"的行。每行给出一个独立的 a 估计 w/(y-v_vp), 取中位数抗离群;
+//              再用残差合格行占比当质量闸门: 闸门不过说明这一帧的白区不是一条定宽赛道
+//              (十字开口/标定靶/局部反光), 此时不更新 a, 保持上一帧的值。
+//              想改 v_vp 只需改 TRACK_W_VVP 宏; 想重标 a 只需清 track_w_a_valid。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_width_model (void)
+{
+    uint8  n = 0;
+    uint8  i, j, good = 0;
+    uint8  w;
+    uint16 a_fit;
+    int16  y, span;
+
+    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
+    {
+        if(TRACK_MID_BOTH_MEASURED != track_mid_src[y])             { continue; }
+        if((TRACK_EDGE_MEASURED != track_left_src[y]) ||
+           (TRACK_EDGE_MEASURED != track_right_src[y]))             { continue; }
+
+        w    = (uint8)(track_right[y] - track_left[y]);
+        span = (int16)(y - (int16)TRACK_W_VVP);
+
+        if((w < TRACK_W_ROW_MIN) || (w > (TRACK_W - 2)))            { continue; }
+        if(span < TRACK_W_SPAN_MIN)                                 { continue; }
+
+        track_w_ratio[n] = (uint16)(((uint32)w * 1000U) / (uint16)span);
+        n ++;
+        if(n >= TRACK_H) { break; }
+    }
+
+    track_debug_w_fit = 0;
+
+    if(n < TRACK_W_FIT_MIN_ROWS)
+    {
+        return;                                                     // 数据不足, 保持上一帧的 a
+    }
+
+    // 中位数: 插入排序, n<=120, 每帧一次, 代价可忽略
+    for(i = 1; i < n; i ++)
+    {
+        uint16 key = track_w_ratio[i];
+
+        j = i;
+        while((j > 0) && (track_w_ratio[j - 1] > key))
+        {
+            track_w_ratio[j] = track_w_ratio[j - 1];
+            j --;
+        }
+        track_w_ratio[j] = key;
+    }
+    a_fit = track_w_ratio[n >> 1];
+
+    // 质量闸门: 残差落在 ±12.5%(且不少于 ±4 px) 内的行占比
+    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
+    {
+        uint16 w_model, tol, d;
+
+        if(TRACK_MID_BOTH_MEASURED != track_mid_src[y])             { continue; }
+        if((TRACK_EDGE_MEASURED != track_left_src[y]) ||
+           (TRACK_EDGE_MEASURED != track_right_src[y]))             { continue; }
+
+        w    = (uint8)(track_right[y] - track_left[y]);
+        span = (int16)(y - (int16)TRACK_W_VVP);
+        if((w < TRACK_W_ROW_MIN) || (w > (TRACK_W - 2)))            { continue; }
+        if(span < TRACK_W_SPAN_MIN)                                 { continue; }
+
+        w_model = (uint16)(((uint32)a_fit * (uint16)span) / 1000U);
+        tol     = (uint16)(w >> 3);
+        if(tol < 4U) { tol = 4U; }
+        d = (w > w_model) ? (uint16)(w - w_model) : (uint16)(w_model - w);
+        if(d <= tol) { good ++; }
+    }
+
+    if(good > 0)
+    {
+        track_debug_w_fit = (uint8)(((uint16)good * 100U) / (uint16)n);
+    }
+    if(track_debug_w_fit < TRACK_W_FIT_MIN_PCT)
+    {
+        return;                                                     // 几何不像定宽赛道, 不更新
+    }
+
+    if(track_w_a_valid)
+    {
+        if((a_fit < (uint16)(((uint32)track_w_a_milli * TRACK_W_A_RATCHET_LO) / 100U)) ||
+           (a_fit > (uint16)(((uint32)track_w_a_milli * TRACK_W_A_RATCHET_HI) / 100U)))
+        {
+            return;                                                 // 相对当前值跳太多, 当离群
+        }
+        track_w_a_milli = (uint16)(((uint32)track_w_a_milli * (TRACK_W_A_LP_DEN - 1U) + a_fit) /
+                                   TRACK_W_A_LP_DEN);
+    }
+    else if((a_fit >= TRACK_W_A_ABS_MIN) && (a_fit <= TRACK_W_A_ABS_MAX))
+    {
+        // 首次确定: 要求连续 TRACK_W_A_CONFIRM 帧互相一致(±15%), 单帧观测不当真理。
+        // 通过后直写, 不做低通; 电源重启会把 a 复位成默认值, 需要重标时就用断电。
+        if((track_w_a_hits > 0) &&
+           (a_fit >= (uint16)(((uint32)track_w_a_pending * 85U) / 100U)) &&
+           (a_fit <= (uint16)(((uint32)track_w_a_pending * 115U) / 100U)))
+        {
+            track_w_a_hits ++;
+            track_w_a_pending = (uint16)(((uint32)track_w_a_pending * 3U + a_fit) / 4U);
+        }
+        else
+        {
+            track_w_a_pending = a_fit;
+            track_w_a_hits    = 1;
+        }
+
+        if(track_w_a_hits >= TRACK_W_A_CONFIRM)
+        {
+            track_w_a_milli = track_w_a_pending;
+            track_w_a_valid = 1;
+            track_w_a_hits  = 0;
+        }
+    }
+    else
+    {
+        track_w_a_hits = 0;
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     单边补线（逐行宽度模型）
+// 返回参数     void
+// 备注信息     v5.4.2 用一个全局 w_est 铺满 120 行; v5.4.3 改成每行自己的期望宽度 w(y)。
+//              补线公式不变(实测边 ± 该行半宽), 变的只是"该行半宽"从哪来。
 //-------------------------------------------------------------------------------------------------------------------
 static void track_complete (void)
 {
     int16 y;
-    uint8 w_est = 0;
+    int16 span;
+    uint8 w_row;
 
-    // Width reference comes only from rows where both physical edges were observed.
-    for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
-    {
-        uint8 l = track_left[y];
-        uint8 r = track_right[y];
-
-        if(TRACK_MID_BOTH_MEASURED == track_mid_src[y])
-        {
-            uint8 w = (uint8)(r - l);
-            if((w >= TRACK_MIN_WIDTH) && (w <= TRACK_MAX_WIDTH) && (w > w_est))
-            {
-                w_est = w;
-            }
-        }
-    }
-    if(0 == w_est)
-    {
-        w_est = TRACK_W / 2;
-    }
-    track_debug_w_est = w_est;                  // V5.4.2 诊断
+    track_width_model();
+    track_debug_w_a_milli = track_w_a_milli;
 
     for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
     {
         uint8 l = track_left[y];
         uint8 r = track_right[y];
 
-        track_half_width[y] = (uint8)(w_est >> 1);
+        span = (int16)(y - (int16)TRACK_W_VVP);
+        if(span < TRACK_W_SPAN_MIN) { span = TRACK_W_SPAN_MIN; }
+
+        w_row = (uint8)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
+        if(w_row < TRACK_W_MIN_PX)  { w_row = TRACK_W_MIN_PX; }
+        if(w_row > (TRACK_W - 2))   { w_row = TRACK_W - 2; }
+        track_half_width[y] = (uint8)(w_row >> 1);
 
         // Unknown full-white rows keep only the display continuation. They never become centered measurements.
         if((TRACK_MID_WHITEOUT == track_mid_src[y]) ||
@@ -522,6 +643,15 @@ static void track_complete (void)
         {
             track_mid_fixed[y] = track_mid[y];
         }
+    }
+
+    // 日志兼容: w_est 列改为"前瞻行的期望宽度"
+    {
+        int16 la = (int16)track_lookahead_row;
+
+        if(la < TRACK_ROI_TOP) { la = TRACK_ROI_TOP; }
+        if(la > (TRACK_H - 1)) { la = TRACK_H - 1; }
+        track_debug_w_est = (uint8)(track_half_width[la] << 1);
     }
 }
 
@@ -1152,6 +1282,8 @@ void track_clear (void)
     track_wfol_trend_hold = 0;
     track_debug_w_est = 0;
     track_debug_la_src = 0;
+    track_debug_w_a_milli = track_w_a_milli;    // V5.4.3: a 是安装常量, 这里只同步诊断量, 不清标定
+    track_debug_w_fit = 0;
 }
 
 void track_process (void)
