@@ -855,6 +855,7 @@ static void track_deviation (void)
     uint8  la_src = 0;
 
     (void)near_hw;
+    track_debug_la_src = TRACK_MID_INVALID;     // V5.4.2: 每帧先清, 避免无效帧显示上一帧的旧来源
     track_frame_stamp_ms = now;
 
     if(la < TRACK_ROI_TOP)        { la = TRACK_ROI_TOP; }
