@@ -402,9 +402,15 @@ def main(argv=None):
     ap.add_argument('--outdir', default='frames/calib')
     ap.add_argument('--pairs', default='', help='row:dist_mm,...  (ground mode)')
     ap.add_argument('--height', type=float, default=None, help='camera height mm')
+    ap.add_argument('--f', type=float, default=None, help='fix focal length px')
+    ap.add_argument('--fov', type=float, default=None,
+                    help='diagonal field of view in degrees, derives f')
     a = ap.parse_args(argv)
 
     if a.mode == 'ground':
+        if a.fov and not a.f:
+            a.f = math.hypot(188.0, 120.0) / 2.0 / math.tan(math.radians(a.fov / 2.0))
+            print('f from %.0f deg diagonal FOV : %.1f px' % (a.fov, a.f))
         return ground(a)
 
     files = a.frames or ([a.frame] if a.frame else [])
@@ -513,15 +519,26 @@ def ground(a):
 
     best = None
     heights = ([a.height] if a.height else list(np.arange(20, 400, 2.0)))
-    for th_deg in np.arange(0.0, 60.0, 0.25):
-        th = math.radians(th_deg)
-        for h in heights:
-            r = fit_for(float(h), th)
-            if r is None:
-                continue
-            f, res = r
-            if best is None or res < best[0]:
-                best = (res, f, float(h), th_deg)
+    if a.f:
+        # f known (lens spec or a dist run): only the pitch is left
+        for th_deg in np.arange(0.0, 80.0, 0.01):
+            th = math.radians(th_deg)
+            for h in heights:
+                c, s = math.cos(th), math.sin(th)
+                g = (h * c - dists * s) / (dists * c + h * s)
+                res = float(np.sum((rows - cy - a.f * g) ** 2))
+                if best is None or res < best[0]:
+                    best = (res, a.f, float(h), th_deg)
+    else:
+        for th_deg in np.arange(0.0, 60.0, 0.25):
+            th = math.radians(th_deg)
+            for h in heights:
+                r = fit_for(float(h), th)
+                if r is None:
+                    continue
+                f, res = r
+                if best is None or res < best[0]:
+                    best = (res, f, float(h), th_deg)
     if best is None:
         print('fit failed')
         return 1
