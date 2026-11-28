@@ -67,7 +67,7 @@
 #define CTRL_KEY_START_EN       (1)
 
 #define CTRL_SPEED_EMA_ALPHA    (0.40f)
-#define CTRL_LOG_SIZE           (128)
+#define CTRL_LOG_SIZE           (512)       // V5.4.2: 512 x 40 B = 20 KB = 10.24 s, still CPU0 dsram0
 #define VISION_UART_DEBUG       (0)
 
 typedef enum

@@ -78,6 +78,7 @@ static uint32 vision_last_tick  = 0;                                // Legacy co
 static uint8  control_last_state = 0xFF;
 static uint32 vision_track_us = 0;
 static uint32 vision_track_us_max = 0;
+static uint32 vision_backlog_events = 0;      // V5.4.2: 处理完一帧时又已有新帧等待的次数
 
 static uint32 vision_ticks_to_us(uint32 ticks)
 {
@@ -292,12 +293,16 @@ int core0_main(void)
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
-                printf("LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu\r\n",
+                printf("LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu backlog=%lu\r\n",
                        (unsigned)track_lookahead_row,
                        (unsigned)control_get_auto_lookahead(),
                        (unsigned)control_get_limit_reason(),
                        (unsigned long)control_get_frame_dt_ms(),
-                       (unsigned long)vision_track_us, (unsigned long)vision_track_us_max);
+                       (unsigned long)vision_track_us, (unsigned long)vision_track_us_max,
+                       (unsigned long)vision_backlog_events);
+                printf("V542 w_est=%u la_src=%u dev_step=%u wfol_decay_ms=%u\r\n",
+                       (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
+                       (unsigned)TRACK_DEV_STEP_MAX, (unsigned)TRACK_WFOL_TREND_DECAY_MS);
             }
             else if(ch == '[')
             {
@@ -451,6 +456,10 @@ int core0_main(void)
                        (int)control_get_speed_l_x10(), (int)control_get_speed_r_x10(),
                        (int)control_get_duty_l(), (int)control_get_duty_r(),
                        (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
+                printf("V542 dev=%d trend=%d w_est=%u la_src=%u backlog=%lu\r\n",
+                       (int)track_dev, (int)track_trend,
+                       (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
+                       (unsigned long)vision_backlog_events);
             }
         }
 
@@ -482,6 +491,12 @@ int core0_main(void)
                 track_view_frame(vision_frame, vision_fps);
             }
 #endif
+
+            // V5.4.2: 处理期间又到一帧, 说明处理时间已经逼近 20 ms 帧预算
+            if(mt9v03x_finish_flag)
+            {
+                vision_backlog_events ++;
+            }
         }
         if((system_tick_ms - vision_last_tick) >= 500)          // Legacy comment omitted after encoding cleanup.
         {

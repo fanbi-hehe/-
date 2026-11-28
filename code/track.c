@@ -57,6 +57,14 @@ static uint8 track_hold_confidence = 0;
 uint8 track_far_rows = 0;
 uint8 track_near_rows = 0;
 
+// V5.4.2: 帧间限幅 / WFOL 趋势衰减 / 诊断量
+uint8 track_debug_w_est   = 0;
+uint8 track_debug_la_src  = 0;
+static uint8 track_sample_last_src = 0;
+static int16 track_dev_lim         = 0;
+static uint8 track_dev_lim_valid   = 0;
+static int16 track_wfol_trend_hold = 0;
+
 //====================================================内部缓存========================================================
 static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
@@ -480,6 +488,7 @@ static void track_complete (void)
     {
         w_est = TRACK_W / 2;
     }
+    track_debug_w_est = w_est;                  // V5.4.2 诊断
 
     for(y = TRACK_H - 1; y >= TRACK_ROI_TOP; y --)
     {
@@ -729,12 +738,14 @@ static uint8 track_sample_mid (int16 center, int16 *mid, int16 *half_width)
         {
             *mid = track_mid_fixed[y1];
             *half_width = track_half_width[y1];
+            track_sample_last_src = track_mid_src[y1];      // V5.4.2 诊断
             return 1;
         }
         if((d > 0) && (y2 >= TRACK_ROI_TOP) && (y2 < TRACK_H) && track_mid_observed((uint8)y2))
         {
             *mid = track_mid_fixed[y2];
             *half_width = track_half_width[y2];
+            track_sample_last_src = track_mid_src[y2];      // V5.4.2 诊断
             return 1;
         }
     }
@@ -840,6 +851,8 @@ static void track_deviation (void)
     int8 edge_follow_side = 0;
     uint8 edge_follow_rows = 0;
     uint32 now = system_tick_ms;
+    uint8  la_ok  = 0;
+    uint8  la_src = 0;
 
     (void)near_hw;
     track_frame_stamp_ms = now;
@@ -849,11 +862,17 @@ static void track_deviation (void)
     near = la + 25;
     if(near > (TRACK_H - 1))      { near = TRACK_H - 1; }
 
-    if(track_control_valid &&
-       track_sample_mid(la, &far_mid, &hw) &&
+    if(track_control_valid)
+    {
+        la_ok  = track_sample_mid(la, &far_mid, &hw);
+        la_src = track_sample_last_src;
+    }
+
+    if(la_ok &&
        track_sample_mid(near, &near_mid, &near_hw))
     {
         observation_valid = 1;
+        track_debug_la_src = la_src;
         dev = far_mid - (TRACK_W / 2);
         trend = far_mid - near_mid;
         if(hw < 1) { hw = 1; }
@@ -879,6 +898,23 @@ static void track_deviation (void)
             trend = track_last_good_trend;
             if(trend > TRACK_WHITEOUT_TREND_LIMIT) { trend = TRACK_WHITEOUT_TREND_LIMIT; }
             if(trend < -TRACK_WHITEOUT_TREND_LIMIT) { trend = -TRACK_WHITEOUT_TREND_LIMIT; }
+
+            // V5.4.2: WFOL 里的 trend 是冻结值(按设计不更新 last_good).
+            // 长时间停在 WFOL 说明近处已经彻底看不见, 再按旧弯度外推等于闭眼硬拐.
+            // 超时后每帧衰减到 97%, 让车逐渐回直而不是继续按老方向冲出去.
+            if((TRACK_PATH_WHITEOUT_FOLLOW == track_path_state) &&
+               (0 != track_whiteout_follow_since_ms) &&
+               ((now - track_whiteout_follow_since_ms) > TRACK_WFOL_TREND_DECAY_MS))
+            {
+                track_wfol_trend_hold =
+                    (int16)(((int32)track_wfol_trend_hold * TRACK_WFOL_TREND_DECAY_NUM) /
+                            TRACK_WFOL_TREND_DECAY_DEN);
+                trend = track_wfol_trend_hold;
+            }
+            else
+            {
+                track_wfol_trend_hold = trend;
+            }
 
             // trend = far_mid - near_mid. Scale it by the actual row distance of the edge cluster.
             offset = (int32)trend * (la - edge_y) / (la - near);
@@ -1014,6 +1050,33 @@ static void track_deviation (void)
         track_lost_flag = 0;
     }
 
+    // V5.4.2: dev 帧间限幅. 只在真实测量类状态下生效;
+    // HOLD/LOST 本来就用冻结值或归零, 不参与限幅, 并清掉限幅状态以便重新对齐.
+    if((TRACK_PATH_NORMAL == track_path_state) ||
+       (TRACK_PATH_RECOVERY == track_path_state) ||
+       (TRACK_PATH_WHITEOUT_FOLLOW == track_path_state))
+    {
+        if(track_dev_lim_valid)
+        {
+            int16 d = (int16)(dev - track_dev_lim);
+
+            if(d > TRACK_DEV_STEP_MAX)  { dev = (int16)(track_dev_lim + TRACK_DEV_STEP_MAX); }
+            if(d < -TRACK_DEV_STEP_MAX) { dev = (int16)(track_dev_lim - TRACK_DEV_STEP_MAX); }
+        }
+        track_dev_lim       = dev;
+        track_dev_lim_valid = 1;
+        if(hw >= 1)
+        {
+            norm = (int16)((int32)dev * 100 / hw);
+            if(norm >  100) { norm =  100; }
+            if(norm < -100) { norm = -100; }
+        }
+    }
+    else
+    {
+        track_dev_lim_valid = 0;
+    }
+
     track_dev = dev;
     track_dev_norm = norm;
     track_trend = trend;
@@ -1080,6 +1143,11 @@ void track_clear (void)
     track_hold_confidence = 0;
     track_far_rows = 0;
     track_near_rows = 0;
+    track_dev_lim = 0;
+    track_dev_lim_valid = 0;
+    track_wfol_trend_hold = 0;
+    track_debug_w_est = 0;
+    track_debug_la_src = 0;
 }
 
 void track_process (void)

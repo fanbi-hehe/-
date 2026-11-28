@@ -60,6 +60,16 @@
 #define TRACK_WHITEOUT_TREND_LIMIT     (60)
 #define TRACK_WHITEOUT_DEV_JUMP_MAX    (60)
 
+// V5.4.2: 时间维防护. V5.4.1 及以前只有行间平滑, 没有帧间平滑, 视觉单帧跳变会直接进控制器.
+#define TRACK_DEV_STEP_MAX             (12)      // dev 每帧最大变化(px); 实测 20 ms 车走不到 1 px
+#define TRACK_WFOL_TREND_DECAY_MS      (400U)    // WFOL 持续超过此毫秒后, 冻结趋势开始衰减
+#define TRACK_WFOL_TREND_DECAY_NUM     (97)      // 每个控制帧保留 97/100
+#define TRACK_WFOL_TREND_DECAY_DEN     (100)
+
+// V5.4.2 诊断量: 用于判断中线跳变是否来自全局 w_est 和单边补线
+extern uint8 track_debug_w_est;                 // 本帧用于单边补线的全局最大宽度
+extern uint8 track_debug_la_src;                // 本帧前瞻行中线的来源(TRACK_MID_xxx)
+
 typedef enum
 {
     TRACK_EDGE_INVALID = 0,
