@@ -28,7 +28,7 @@
 
 //====================================================2. 参数==========================================================
 #define TRACK_LOOKAHEAD_ROW     (60)                    // 默认前瞻行, 越小看近处、越大看远处（低机位太远只剩细缝, 噪声大）
-#define TRACK_LOOKAHEAD_MIN     (45)                    // 动态前瞻行的下限
+#define TRACK_LOOKAHEAD_MIN     (25)                    // 动态前瞻行的下限
 #define TRACK_LOOKAHEAD_MAX     (95)                    // 动态前瞻行的上限
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
 #define TRACK_MAX_WIDTH         (150)                   // 宽于此宽度视为无效宽道, 不参与半宽估计
