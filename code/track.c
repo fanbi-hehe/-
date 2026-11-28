@@ -75,6 +75,14 @@ static uint16 track_w_a_pending = 0;                // 首次确定期间的一致值
 static uint8  track_w_a_hits = 0;                   // 连续一致帧数
 static uint16 track_w_ratio[TRACK_H];               // 逐行的 a 独立估计(中位数用)
 
+// V5.4.4: 开口(几何失效)观测. 只算量, 不判决, 判决在 element.c
+uint8 track_open_rows  = 0;
+uint8 track_open_near  = 0;
+uint8 track_open_run   = 0;
+uint8 track_open_pct   = 0;
+uint8 track_open_white = 0;
+int8  track_open_side  = 0;
+
 //====================================================内部缓存========================================================
 static uint16 track_hist[256];
 static uint8  track_run_st[TRACK_MAX_RUNS];
@@ -551,6 +559,14 @@ static void track_width_model (void)
         return;                                                     // 几何不像定宽赛道, 不更新
     }
 
+    // V5.4.4: 上一帧是开口(十字/环岛/白纸特写)时不学 a, 但 w_fit 照常记录。
+    // 这类帧的"整帧变宽"会被中位数拟合成"a 变大了"(实测十字 6 帧给出 1729~2029), ±12.5% 的闸门拦不住;
+    // 一旦学进去, 出了元素所有行的半宽都偏大, 中线整体偏。留着 w_fit 是为了日志还能看出几何已失效。
+    if(track_open_rows >= TRACK_W_SKIP_OPEN_ROWS)
+    {
+        return;
+    }
+
     if(track_w_a_valid)
     {
         if((a_fit < (uint16)(((uint32)track_w_a_milli * TRACK_W_A_RATCHET_LO) / 100U)) ||
@@ -653,6 +669,86 @@ static void track_complete (void)
         if(la > (TRACK_H - 1)) { la = TRACK_H - 1; }
         track_debug_w_est = (uint8)(track_half_width[la] << 1);
     }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     开口(几何失效)扫描
+// 返回参数     void
+// 备注信息     在 track_complete() 之后跑, 因为要用它填好的 track_half_width[] 当"这一行本该多宽".
+//              逐行只问一个问题: 实测宽度是不是明显超过模型宽度, 或者整行已经全白?
+//              超过就是"这一行张开". 贴边行的跨度只是真实宽度的下界(另一边被画面切掉),
+//              所以贴边行一样按张开算 —— 下界都已经超了, 真实只会更宽。
+//              逐行的结果汇总成六个帧级量, 供 element.c 做时间维判决。
+//              这里刻意不做任何"是不是十字/环岛"的判断: 单帧几何分不出两者,
+//              能分的是"开了多久、朝哪边开", 那是 element.c 的事。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_geometry_scan (void)
+{
+    int16 y;
+    uint8 rows = 0;
+    uint8 near = 0;
+    uint8 run = 0;
+    uint8 run_max = 0;
+    uint8 white = 0;
+    uint8 pct_max = 0;
+    int16 side = 0;
+
+    for(y = TRACK_OPEN_ROW_HI; y >= TRACK_OPEN_ROW_LO; y --)
+    {
+        uint8 w_model = (uint8)(track_half_width[y] << 1);
+        uint8 is_open = 0;
+        uint8 pct = 0;
+        uint8 l_clip;
+        uint8 r_clip;
+
+        if(TRACK_MID_WHITEOUT == track_mid_src[y])
+        {
+            // 整行全白: 这个距离上路面比画面还宽, 一定是开口
+            is_open = 1;
+            pct     = 250;
+            white ++;
+            l_clip  = 1;
+            r_clip  = 1;
+        }
+        else
+        {
+            l_clip = (uint8)(track_left[y] <= 1);
+            r_clip = (uint8)(track_right[y] >= (TRACK_W - 2));
+
+            if(track_edge_valid[y] && (w_model > 0))
+            {
+                uint16 span = (uint16)(track_right[y] - track_left[y]);
+                uint16 p    = (uint16)((span * 100U) / w_model);
+
+                if(p > 250U) { p = 250U; }
+                pct = (uint8)p;
+                if(pct >= TRACK_OPEN_WIDE_PCT) { is_open = 1; }
+            }
+        }
+
+        if(0 == is_open)
+        {
+            run = 0;
+            continue;
+        }
+
+        rows ++;
+        if(y >= TRACK_OPEN_NEAR_ROW) { near ++; }
+        if(pct > pct_max)            { pct_max = pct; }
+        run ++;
+        if(run > run_max)            { run_max = run; }
+
+        // 张开偏向: 只有单边贴边时才投票(两边都贴边说明是整行全白, 不含方向信息)
+        if(l_clip && (0 == r_clip))       { side --; }
+        else if(r_clip && (0 == l_clip))  { side ++; }
+    }
+
+    track_open_rows  = rows;
+    track_open_near  = near;
+    track_open_run   = run_max;
+    track_open_pct   = pct_max;
+    track_open_white = white;
+    track_open_side  = (int8)((side > 0) ? 1 : ((side < 0) ? (-1) : 0));
 }
 
 static uint8 track_med3 (uint8 a, uint8 b, uint8 c)
@@ -1284,6 +1380,12 @@ void track_clear (void)
     track_debug_la_src = 0;
     track_debug_w_a_milli = track_w_a_milli;    // V5.4.3: a 是安装常量, 这里只同步诊断量, 不清标定
     track_debug_w_fit = 0;
+    track_open_rows    = 0;
+    track_open_near    = 0;
+    track_open_run     = 0;
+    track_open_pct     = 0;
+    track_open_white   = 0;
+    track_open_side    = 0;
 }
 
 void track_process (void)
@@ -1304,6 +1406,7 @@ void track_process (void)
 
     track_edges();
     track_complete();
+    track_geometry_scan();                      // V5.4.4: 开口观测, 用 track_complete 填好的模型宽
     track_limit_slew();
     track_smooth_mid();
     track_resample();

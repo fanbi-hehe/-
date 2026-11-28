@@ -33,6 +33,23 @@ ROW_MIN = 10
 FIT_MIN_ROWS = 10
 FIT_MIN_PCT = 80
 W_MIN_PX = 3
+# V5.4.4: 开口帧不学 a（与 track.h 的 TRACK_W_SKIP_OPEN_ROWS / track.c 的闸门一致）
+SKIP_OPEN_ROWS = 8
+OPEN_ROW_LO, OPEN_ROW_HI, OPEN_NEAR_ROW, OPEN_WIDE_PCT = 15, 64, 40, 125
+
+
+def open_rows_of(fr, a_milli):
+    """V5.4.4 track_geometry_scan()，只取 rows 一项（闸门只需要它）。"""
+    rows = 0
+    for y in range(OPEN_ROW_HI, OPEN_ROW_LO - 1, -1):
+        mw = a_milli * (y - V_VP) // 1000
+        if fr.mid_src[y] == R.MID_WHITEOUT:
+            rows += 1
+        elif fr.edge_valid[y] and mw > 0:
+            span = fr.right[y] - fr.left[y]
+            if min(250, span * 100 // mw) >= OPEN_WIDE_PCT:
+                rows += 1
+    return rows
 
 
 class WidthModel:
@@ -46,6 +63,7 @@ class WidthModel:
         self.fit = 0
 
     def update(self, fr):
+        self.fit = 0
         ratios = []
         rows = []
         for y in range(R.TRACK_H):
@@ -77,6 +95,10 @@ class WidthModel:
                 good += 1
         self.fit = good * 100 // n
         if self.fit < FIT_MIN_PCT:
+            return
+
+        # V5.4.4: 开口帧不学 a（w_fit 照常记）
+        if open_rows_of(fr, self.a) >= SKIP_OPEN_ROWS:
             return
 
         if self.valid:

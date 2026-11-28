@@ -44,6 +44,7 @@
 #define CTRL_LIMIT_RECOVERY         (2)
 #define CTRL_LIMIT_WHITEOUT         (3)
 #define CTRL_LIMIT_CURVE            (4)
+#define CTRL_LIMIT_ELEMENT          (5)         // V5.4.4: 元素层降速/保持
 
 #define CTRL_BASE_DEFAULT       (14)
 #define CTRL_BASE_MAX           (120)
@@ -67,7 +68,8 @@
 #define CTRL_KEY_START_EN       (1)
 
 #define CTRL_SPEED_EMA_ALPHA    (0.40f)
-#define CTRL_LOG_SIZE           (512)       // V5.4.2: 512 x 40 B = 20 KB = 10.24 s, still CPU0 dsram0
+#define CTRL_LOG_SIZE           (448)       // V5.4.4: 448 x 51 B = 22.8 KB = 9.0 s, 比 V5.4.3 的 24 KB 还小
+#define CTRL_ELEMENT_HOLD_ALPHA (0.35f)     // V5.4.4: 元素开口内每帧向"进入时的转向"收敛的比例
 #define VISION_UART_DEBUG       (0)
 
 typedef enum

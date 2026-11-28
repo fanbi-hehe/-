@@ -105,6 +105,34 @@ def analyse(rows):
             out["a_span_pct"] = 100.0 * (out["a_max"] - out["a_min"]) / out["a_med"] if out["a_med"] else 0
         out["fit80_pct"] = 100.0 * sum(1 for f in fit if f >= 80) / n
         out["fit0_pct"] = 100.0 * sum(1 for f in fit if f == 0) / n
+
+    # V5.4.4 元素层新列
+    has_el = any(r.get("el", "") not in ("", None) for r in rows)
+    out["has_el"] = has_el
+    if has_el:
+        st_hit = [0, 0, 0]
+        active = 0
+        orows = []
+        opct = []
+        alone = 0          # 只有 NORMAL 状态下触发（弯道误触的代理）
+        for r in rows:
+            el = num(r, "el", 0)
+            st_hit[min(2, el & 3)] += 1
+            act = (el >> 6) & 1
+            active += act
+            orows.append(num(r, "open_rows", 0))
+            opct.append(num(r, "open_pct", 0))
+            if act and num(r, "path_state", 1) == 1 and abs(num(r, "turn_milli", 0)) > 120:
+                alone += 1
+        out["el_none_pct"] = 100.0 * st_hit[0] / n
+        out["el_open_pct"] = 100.0 * st_hit[1] / n
+        out["el_ring_pct"] = 100.0 * st_hit[2] / n
+        out["el_active_pct"] = 100.0 * active / n
+        out["el_hi_turn_pct"] = 100.0 * alone / n
+        out["open_rows_med"] = st.median(orows)
+        out["open_rows_p90"] = sorted(orows)[int(0.9 * (n - 1))]
+        out["open_rows_max"] = max(orows)
+        out["open_pct_med"] = st.median(opct)
     return out
 
 
@@ -149,6 +177,18 @@ def main():
     else:
         print("  w_a / w_fit      本文件没有这两列（v5.4.2 格式）")
 
+    if a.get("has_el"):
+        print(f"  元素状态         NONE {fmt(a.get('el_none_pct'),'{:.0f}%')}  "
+              f"OPEN {fmt(a.get('el_open_pct'),'{:.0f}%')}  RING {fmt(a.get('el_ring_pct'),'{:.0f}%')}"
+              f"   （引导生效 {fmt(a.get('el_active_pct'),'{:.0f}%')} 的帧）")
+        print(f"  open_rows        中位 {fmt(a.get('open_rows_med'),'{:.0f}')}   "
+              f"p90 {fmt(a.get('open_rows_p90'),'{:.0f}')}   最大 {a.get('open_rows_max')}"
+              f"   （open_pct 中位 {fmt(a.get('open_pct_med'),'{:.0f}')}）")
+        print(f"  大转向时触发     {fmt(a.get('el_hi_turn_pct'),'{:.0f}%')} 的帧"
+              f"   （NORMAL + |turn|>120 且引导生效 = 弯道误触的代理）")
+    else:
+        print("  元素层           本文件没有 el/open_rows 列（V5.4.4 之前）")
+
     print("\n判据对照：")
     print("  SINGLE 占比   → 应低于 45%（v5.4.2 离线基线）")
     print("  单边进入跳变  → 中位应明显低于 6 px，p90 低于 42 px")
@@ -156,6 +196,8 @@ def main():
     print("  平均 |turn|   → 不应比基线小（变小说明补线保守、a 偏小）")
     print("  w_a 跨度      → 应 <10%；>20% 说明 a 在同一条赛道上不稳定")
     print("  w_fit=0 的帧  → 高是正常的（十字/环岛开口），但要确认直道上不是 0")
+    print("  元素 OPEN 占比 → 整圈 5%~20% 正常；>30% 说明阈值太松（弯道弦长在误触）")
+    print("  大转向时触发  → 应接近 0%；明显 >0 就把 ELEMENT_OPEN_ROWS 抬到 6")
 
 
 if __name__ == "__main__":

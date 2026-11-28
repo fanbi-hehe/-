@@ -1,4 +1,5 @@
 #include "code/control.h"
+#include "code/element.h"
 #include <math.h>
 
 static volatile uint8 ctrl_state = CTRL_IDLE;
@@ -60,6 +61,10 @@ static uint16 ctrl_cal_tick = 0;
 static uint8 ctrl_cal_phase = 0;
 static int32 ctrl_cal_sum = 0;
 
+// V5.4.4: 元素层. 几何失效时把转向保持成"进入那一刻的样子", 不追被补出来的中线.
+static uint8 ctrl_element_active_last = 0;
+static float ctrl_element_hold_ratio   = 0.0f;
+
 typedef struct
 {
     float kp;
@@ -109,6 +114,12 @@ typedef struct
     uint8 la_src;               // V5.4.2: 前瞻行中线来源
     uint16 w_a_milli;           // V5.4.3: 宽度模型 a*1000
     uint8 w_fit;                // V5.4.3: 本帧拟合合格行占比(%), 0=未更新
+    // V5.4.4: 元素层（把观测和判决压成 4 B，dsram0 只够这么用）
+    //   el: bit0-1 state | bit2-3 type | bit4-5 open_side(+1) | bit6 active | bit7 open_white>0
+    uint8 el;
+    uint8 open_rows;            // band 内张开行数
+    uint8 open_pct;             // 最大 实测/模型 百分比
+    uint8 open_run;             // 最长连续张开行数
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -251,6 +262,14 @@ static void ctrl_log_write (void)
     ctrl_log[i].la_src = track_debug_la_src;
     ctrl_log[i].w_a_milli = track_debug_w_a_milli;
     ctrl_log[i].w_fit = track_debug_w_fit;
+    ctrl_log[i].el = (uint8)((element_guidance.state & 0x03U) |
+                             ((element_guidance.type & 0x03U) << 2) |
+                             ((uint8)((int16)track_open_side + 1) << 4) |
+                             ((element_guidance.active ? 1U : 0U) << 6) |
+                             ((track_open_white > 0U ? 1U : 0U) << 7));
+    ctrl_log[i].open_rows = track_open_rows;
+    ctrl_log[i].open_pct = track_open_pct;
+    ctrl_log[i].open_run = track_open_run;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -625,6 +644,7 @@ void control_vision_update (void)
         ctrl_turn_ratio = 0.0f;
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
+        ctrl_element_active_last = 0;
         return;
     }
 
@@ -685,6 +705,26 @@ void control_vision_update (void)
             ctrl_trend_f = 0.0f;
             break;
     }
+
+    // V5.4.4: 元素层. 只在"宽度模型撑不住"时才生效，并且只做两件事：
+    //   1) 降速 —— 几何失效时先减速比先打方向有用；
+    //   2) 开口内保持进入那一刻的转向，不再追当帧被补出来的中线。
+    //      环岛阶段刻意不保持：环里"实测到的单边"是真实信息，强行保留旧转向会让车转不够。
+    // 不改 dev / 不改 track_* 的观测值，只在控制这一侧用掉已经失效的合成中线。
+    if(element_guidance.active)
+    {
+        if(0 == ctrl_element_active_last)
+        {
+            ctrl_element_hold_ratio = ctrl_turn_ratio;              // 进入瞬间的转向就是保持值
+        }
+        if(element_guidance.hold_valid)
+        {
+            ctrl_turn_ratio += (ctrl_element_hold_ratio - ctrl_turn_ratio) * CTRL_ELEMENT_HOLD_ALPHA;
+        }
+        ctrl_base_f *= ((float)element_guidance.base_scale / 100.0f);
+        ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
+    }
+    ctrl_element_active_last = element_guidance.active;
 
     if(ctrl_speed_planner_enabled && (ctrl_base_f > 0.0f))
     {
@@ -997,12 +1037,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,el,open_rows,open_pct,open_run\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1015,6 +1055,8 @@ void control_log_dump (void)
                (unsigned)log->lookahead_row, (unsigned)log->frame_dt_ms,
                (int)log->dev_raw, (int)log->ratio_raw,
                (unsigned)log->w_est, (unsigned)log->la_src,
-               (unsigned)log->w_a_milli, (unsigned)log->w_fit);
+               (unsigned)log->w_a_milli, (unsigned)log->w_fit,
+               (unsigned)log->el, (unsigned)log->open_rows,
+               (unsigned)log->open_pct, (unsigned)log->open_run);
     }
 }
