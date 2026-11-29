@@ -303,12 +303,12 @@ int core0_main(void)
             else if((ch == 'g') || (ch == 'G'))
             {
                 control_adjust_dev_kp(1);
-                printf("dev_kp_x10000=%d\r\n", (int)control_get_dev_kp_x10000());
+                printf("dev_kp_x10000=%d eff=%d\r\n", (int)control_get_dev_kp_x10000(), (int)control_get_dev_kp_eff_x10000());
             }
             else if((ch == 'h') || (ch == 'H'))
             {
                 control_adjust_dev_kp(-1);
-                printf("dev_kp_x10000=%d\r\n", (int)control_get_dev_kp_x10000());
+                printf("dev_kp_x10000=%d eff=%d\r\n", (int)control_get_dev_kp_x10000(), (int)control_get_dev_kp_eff_x10000());
             }
             else if((ch == 'd') || (ch == 'D'))
             {
@@ -342,8 +342,9 @@ int core0_main(void)
             }
             else if((ch == 'e') || (ch == 'E'))
             {
-                printf("dev=%d trend=%d ff=%d slew=%d sign=%d limit=%d filter=%u logs=%u\r\n",
-                       (int)control_get_dev_kp_x10000(), (int)control_get_trend_kp_x10000(),
+                printf("dev=%d deff=%d trend=%d ff=%d slew=%d sign=%d limit=%d filter=%u logs=%u\r\n",
+                       (int)control_get_dev_kp_x10000(), (int)control_get_dev_kp_eff_x10000(),
+                       (int)control_get_trend_kp_x10000(),
                        (int)control_get_trend_ff_x10000(),
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
@@ -442,6 +443,21 @@ int core0_main(void)
                 track_set_manual_threshold(0);
                 printf("thr auto\r\n");
             }
+            else if(ch == '5')
+            {
+                track_ring_set_dir((int8)(-track_ring_get_dir()));
+                printf("ring dir=%d\r\n", (int)track_ring_get_dir());
+            }
+            else if(ch == ',')
+            {
+                track_ring_adjust_row_shift(-1);
+                printf("ring row_shift=%d\r\n", (int)track_ring_get_row_shift());
+            }
+            else if(ch == '.')
+            {
+                track_ring_adjust_row_shift(+1);
+                printf("ring row_shift=%d\r\n", (int)track_ring_get_row_shift());
+            }
             else if((ch == 'j') || (ch == 'J'))
             {
                 uint8  rr, cc;
@@ -487,6 +503,18 @@ int core0_main(void)
                            (unsigned)track_edge_valid[yy], (unsigned)track_left_src[yy],
                            (unsigned)track_right_src[yy], (unsigned)track_mid_src[yy]);
                 }
+                printf("ring ph=%u dir=%d drow=%d upR=%u@%u upL=%u@%u midR=%u@%u midL=%u@%u lowL=%u@%u lowR=%u@%u\r\n",
+                       (unsigned)track_ring_phase, (int)track_ring_dir,
+                       (int)track_ring_get_row_shift(),
+                       (unsigned)track_corner_up_r.row,  (unsigned)track_corner_up_r.x,
+                       (unsigned)track_corner_up_l.row,  (unsigned)track_corner_up_l.x,
+                       (unsigned)track_corner_mid_r.row, (unsigned)track_corner_mid_r.x,
+                       (unsigned)track_corner_mid_l.row, (unsigned)track_corner_mid_l.x,
+                       (unsigned)track_corner_low_l.row, (unsigned)track_corner_low_l.x,
+                       (unsigned)track_corner_low_r.row, (unsigned)track_corner_low_r.x);
+                printf("ring gap L=%u/%u R=%u/%u (len/open)\r\n",
+                       (unsigned)track_ring_gap_len_l, (unsigned)track_ring_gap_open_l,
+                       (unsigned)track_ring_gap_len_r, (unsigned)track_ring_gap_open_r);
             }
             else if((ch == 'u') || (ch == 'U'))
             {
@@ -515,6 +543,21 @@ int core0_main(void)
                        (int)control_get_speed_l_x10(), (int)control_get_speed_r_x10(),
                        (int)control_get_duty_l(), (int)control_get_duty_r(),
                        (int)control_get_enc_dir_l(), (int)control_get_enc_dir_r(), (int)control_get_steer_sign());
+                printf("curv d2=%d ok=%u n=%u LA=%u"
+                       " (d2>=10 = NEAR, 6..10 = MID dead zone, <2 = FAR)"
+                       "\r\n",
+                       (int)track_debug_curv_d2, (unsigned)track_debug_curv_ok,
+                       (unsigned)track_debug_curv_n, (unsigned)track_lookahead_row);
+                printf("ring ph=%u dir=%d drow=%d upR=%u@%u upL=%u@%u midR=%u@%u midL=%u@%u\r\n",
+                       (unsigned)track_ring_phase, (int)track_ring_dir,
+                       (int)track_ring_get_row_shift(),
+                       (unsigned)track_corner_up_r.row,  (unsigned)track_corner_up_r.x,
+                       (unsigned)track_corner_up_l.row,  (unsigned)track_corner_up_l.x,
+                       (unsigned)track_corner_mid_r.row, (unsigned)track_corner_mid_r.x,
+                       (unsigned)track_corner_mid_l.row, (unsigned)track_corner_mid_l.x);
+                printf("ring gap L=%u/%u R=%u/%u (len/open)\r\n",
+                       (unsigned)track_ring_gap_len_l, (unsigned)track_ring_gap_open_l,
+                       (unsigned)track_ring_gap_len_r, (unsigned)track_ring_gap_open_r);
                 printf("V542 dev=%d trend=%d w_est=%u la_src=%u backlog=%lu\r\n",
                        (int)track_dev, (int)track_trend,
                        (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
@@ -532,6 +575,7 @@ int core0_main(void)
             vision_frame_acc ++;
 
             control_notify_frame();
+            track_set_running((uint8)((CTRL_RUN == control_get_state()) ? 1U : 0U));
             track_process();
             element_update(vision_frame, system_tick_ms, (CTRL_RUN == control_get_state()));
             perf_ticks = IfxStm_getLower(&MODULE_STM0) - perf_start;

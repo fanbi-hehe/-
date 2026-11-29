@@ -29,16 +29,32 @@
 #define CTRL_DUTY_MAX           (PWM_DUTY_MAX)
 
 #define CTRL_STEER_SIGN         (+1)
-#define CTRL_DEV_KP_DEFAULT     (0.0025f)
+#define CTRL_DEV_KP_DEFAULT     (0.0025f)   // 这是 REF_ROW 上的值; 实际用值 = 本值 x 403/L(当前前瞻行)
+#define CTRL_DEV_KP_REF_ROW     (59U)       // V5.4.6: Kd 的标定行. 59 是 28 cm 机位下与 11-28 的 40 行等价的预瞄点
+#define CTRL_DEV_KP_REF_MM      (403.0f)    // REF_ROW 到车头的距离(mm), 来自实测行->距离表
 #define CTRL_TREND_KP_DEFAULT   (0.0008f)
 #define CTRL_TREND_FF_DEFAULT   (0.0006f)
-#define CTRL_FILTER_ALPHA       (0.50f)
+#define CTRL_FILTER_ALPHA       (0.50f)   // V5.4.6 回退到已验证值: 11-29 日志反算 0.0023*dev+(kt+kff)*trend 与 ratio_raw 相关 0.999,
 #define CTRL_TURN_RATIO_MAX     (0.30f)
 #define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
+                                          // V5.4.6 回退: 同一份日志里斜率限幅只有 2/448 帧生效, 0.12 无害但也无用; 回 0.07 保持与 11-28 一致
 #define CTRL_FRAME_REF_MS         (20.0f)
 #define CTRL_FRAME_DT_MAX_MS      (40U)
 #define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
-#define CTRL_LA_CHANGE_MIN_MS       (200U)
+#define CTRL_LA_CHANGE_MIN_MS       (100U)      // V5.4.6: 自动前瞻每步最短间隔(配合下面每步最多 4 行)
+// V5.4.6: 曲率自适应前瞻 (`!`). 三档 + 滞回 + 每步限幅 + 变近要连续确认.
+//   判据是 track_debug_curv_d2 (三点二阶差分, 量纲 d2 ~= 9500/R(mm)):
+//     d2 <  MID-HYST  -> FAR(65) 直道/缓弯;  MID..NEAR -> MID(56);  > NEAR+HYST -> NEAR(47) 急弯/180
+//   行号小 = 看得远; 65 是 2026-11-29 实测"不画龙"的直道行, 47 是急弯行.
+//   换机位要连 ctrl_la_dist_tab[] 一起重算, 否则 Kd 绑定和这三档都会偏.
+#define CTRL_LA_ROW_FAR             (65U)
+#define CTRL_LA_ROW_MID             (56U)
+#define CTRL_LA_ROW_NEAR            (47U)
+#define CTRL_CURV_D2_MID            (6)         // 进中档阈值(px); 配 HYST 后 d2>8 进 MID, <4 退 FAR
+#define CTRL_CURV_D2_NEAR           (11)        // 进近档阈值(px); 配 HYST 后 d2>13 进 NEAR, <9 退 MID
+#define CTRL_CURV_HYST              (2)         // 回退滞回(px)
+#define CTRL_LA_STEP_ROWS           (4U)        // 每次最多移动几行, 防 dev 台阶
+#define CTRL_LA_NEAR_CONFIRM        (2U)        // 变近(增益升高)需连续确认的次数
 #define CTRL_LIMIT_NONE             (0)
 #define CTRL_LIMIT_OUTER_WHEEL      (1)
 #define CTRL_LIMIT_RECOVERY         (2)
@@ -133,7 +149,8 @@ void  control_toggle_speed_planner(void);
 uint8 control_get_speed_planner(void);
 uint8 control_get_limit_reason(void);
 uint32 control_get_frame_dt_ms(void);
-int16 control_get_dev_kp_x10000(void);
+int16 control_get_dev_kp_x10000(void);        // V5.4.6: 绑定参数(REF_ROW 上的 Kd)
+int16 control_get_dev_kp_eff_x10000(void);    // 当前前瞻行上实际生效的 Kd
 int16 control_get_trend_kp_x10000(void);
 int16 control_get_trend_ff_x10000(void);
 int16 control_get_ratio_slew_milli(void);

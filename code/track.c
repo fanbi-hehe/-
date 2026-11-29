@@ -70,8 +70,11 @@ static int16 track_wfol_trend_hold = 0;
 uint16 track_debug_w_a_milli = TRACK_W_A_DEFAULT;
 uint8  track_debug_w_fit     = 0;
 uint8  track_debug_w_valid   = 0;                   // V5.4.4: 本帧的 a 是否已被实帧确认(1=已确认)
+int16  track_debug_curv_d2   = 0;                   // V5.4.6: 三点二阶差分(px)
+uint8  track_debug_curv_ok   = 0;
+uint8  track_debug_curv_n    = 0;
 static uint16 track_w_a_milli = TRACK_W_A_DEFAULT;  // a*1000, 赛道上近似常量
-static uint8  track_w_a_valid = 0;                  // 1 = 已由实帧拟合确定
+static uint8  track_w_a_valid = TRACK_W_A_FREEZE;   // 1 = a 已确定(冻结时上电即 1); 0 = 待实帧确认
 static uint16 track_w_a_pending = 0;                // 首次确定期间的一致值
 static uint8  track_w_a_hits = 0;                   // 已累计的"互相一致的有效观测"次数(不要求相邻帧)
 static uint16 track_w_ratio[TRACK_H];               // 逐行的 a 独立估计(中位数用)
@@ -564,6 +567,10 @@ static void track_width_model (void)
     {
         return;                                                     // 几何不像定宽赛道, 不更新
     }
+    if(TRACK_W_A_FREEZE)
+    {
+        return;                                                     // V5.4.4 夜: a 冻结, 不再学习(w_fit 仍记录)
+    }
 
     // V5.4.4: 上一帧是开口(十字/环岛/白纸特写)时不学 a, 但 w_fit 照常记录。
     // 这类帧的"整帧变宽"会被中位数拟合成"a 变大了"(实测十字 6 帧给出 1729~2029), ±12.5% 的闸门拦不住;
@@ -613,6 +620,110 @@ static void track_width_model (void)
     else
     {
         track_w_a_hits = 0;
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     开口补线: 开口带内"没有可信中线"的行, 用开口下方可信行外推补成连续线
+// 返回参数     void
+// 备注信息     V5.4.4 白天按"补线"思路替代"锁转向":
+//              十字/开口里实测宽度撑不住模型, 贴边+模型半宽补出来的中线会横跳(实测 dev 从 +7 冲到 +67);
+//              这里改用"开口下方最后一个可信 BOTH 行 + 每行斜率"线性外推, 把开口带内的中线接上,
+//              控制律看到的始终是一条连续线, 不需要冻结转向.
+//              只补"这一帧确实张开"的行(宽度 >= 模型 125% 或整行全白); 弯道里零星张开行也会被补,
+//              但外推斜率取自下方可信行, 相当于把短缺口连直, 不会再往贴边那一侧横跳.
+//-------------------------------------------------------------------------------------------------------------------
+static void track_fill_open_mid (void)
+{
+    int16 y;
+    int16 y_low = -1;
+    int16 y_anchor = -1;
+    int16 slope = 0;
+    uint8 open_rows = 0;
+
+    // V5.4.4 白天: 只在"真的把整行铺满"的开口帧里补线(十字/开口).
+    // 曲线里也会有张开行(弦长), 但那些行中线是真实的, 用外推覆盖反而会把弯抹直.
+    if((0 == track_open_white) && (track_open_pct < 240U))
+    {
+        return;
+    }
+
+    for(y = TRACK_OPEN_ROW_LO; y <= TRACK_OPEN_ROW_HI; y ++)
+    {
+        uint8 is_open = 0;
+
+        if(TRACK_MID_WHITEOUT == track_mid_src[y])
+        {
+            is_open = 1;
+        }
+        else if(track_edge_valid[y])
+        {
+            uint16 span = (uint16)(track_right[y] - track_left[y]);
+            uint16 wm   = (uint16)track_half_width[y] * 2U;
+            if((wm > 0U) && ((uint32)span * 100U >= (uint32)wm * TRACK_OPEN_WIDE_PCT))
+            {
+                is_open = 1;
+            }
+        }
+        if(is_open)
+        {
+            open_rows ++;
+            if(y > y_low) { y_low = y; }
+        }
+    }
+
+    if(open_rows < TRACK_FILL_OPEN_MIN_ROWS)
+    {
+        return;
+    }
+
+    for(y = y_low + 1; y < TRACK_H; y ++)
+    {
+        if((TRACK_MID_BOTH_MEASURED == track_mid_src[y]) && track_edge_valid[y])
+        {
+            y_anchor = y;
+            break;
+        }
+    }
+    if(y_anchor < 0)
+    {
+        return;
+    }
+    if(((y_anchor + 1) < TRACK_H) &&
+       (TRACK_MID_BOTH_MEASURED == track_mid_src[y_anchor + 1]) && track_edge_valid[y_anchor + 1])
+    {
+        slope = (int16)((int16)track_mid_fixed[y_anchor] - (int16)track_mid_fixed[y_anchor + 1]);
+        if(slope >  3) { slope =  3; }
+        if(slope < -3) { slope = -3; }
+    }
+
+    for(y = y_low; y >= TRACK_OPEN_ROW_LO; y --)
+    {
+        uint8 is_open = 0;
+        int16 m;
+        if(TRACK_MID_WHITEOUT == track_mid_src[y])
+        {
+            is_open = 1;
+        }
+        else if(track_edge_valid[y])
+        {
+            uint16 span = (uint16)(track_right[y] - track_left[y]);
+            uint16 wm   = (uint16)track_half_width[y] * 2U;
+            if((wm > 0U) && ((uint32)span * 100U >= (uint32)wm * TRACK_OPEN_WIDE_PCT))
+            {
+                is_open = 1;
+            }
+        }
+        if(0 == is_open)
+        {
+            continue;                                   // 只补"这一帧确实张开"的行, 单边/双边可信行不动
+        }
+        m = (int16)track_mid_fixed[y_anchor] + (int16)((y_anchor - y) * slope);
+        if(m < 0)              { m = 0; }
+        if(m > (TRACK_W - 1))  { m = TRACK_W - 1; }
+        track_mid_fixed[y] = (uint8)m;
+        track_mid_src[y]   = TRACK_MID_SINGLE_ESTIMATED;    // 记成"单边估计", 让控制层当可信中线用
+        track_edge_valid[y] = 1;
     }
 }
 
@@ -675,6 +786,8 @@ static void track_complete (void)
             track_mid_fixed[y] = track_mid[y];
         }
     }
+
+    track_fill_open_mid();                          // V5.4.4 白天: 开口内中线补线
 
     // 日志兼容: w_est 列改为"前瞻行的期望宽度"
     {
@@ -834,20 +947,76 @@ static void track_smooth_mid (void)
     }
 }
 
+// 均匀化采样点 i -> 图像行号(底->顶). track_resample() 与曲率扫描必须用同一个映射.
+static int16 track_uniform_row (uint8 i)
+{
+    int16 y = (int16)(TRACK_H - 1)
+            - (int16)((int32)i * (TRACK_H - 1 - TRACK_ROI_TOP) / (TRACK_UNIFORM_NUM - 1));
+
+    if(y < (int16)TRACK_ROI_TOP) { y = (int16)TRACK_ROI_TOP; }
+    if(y > (int16)(TRACK_H - 1)) { y = (int16)(TRACK_H - 1); }
+    return y;
+}
+
 static void track_resample (void)
 {
     uint8 i;
 
     for(i = 0; i < TRACK_UNIFORM_NUM; i ++)
     {
-        int16 y = (TRACK_H - 1)
-                - (int16)((int32)i * (TRACK_H - 1 - TRACK_ROI_TOP) / (TRACK_UNIFORM_NUM - 1));
-
-        if(y < TRACK_ROI_TOP) { y = TRACK_ROI_TOP; }
-        if(y > TRACK_H - 1)   { y = TRACK_H - 1; }
-
-        track_mid_uniform[i] = track_mid_fixed[y];
+        track_mid_uniform[i] = track_mid_fixed[track_uniform_row(i)];
     }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// V5.4.6: 曲率扫描(给前瞻调度用)
+//   20 点中线是等行距抽样(步长 6.263 行), 所以 x[i-1]-2x[i]+x[i+1] 正比于 d2x/dy2.
+//   取 3 组、每组跨 3 个采样点(18.8 行), 组内二阶差分再取中位数: 单点抖动压掉, 又不用做拟合.
+//   为什么能信: 单边补线 mid = edge -/+ half(y), 而 half(y) 对 y 是仿射的 -> 二阶差分为 0,
+//     所以单边帧(实测占 41%)错的是偏置而不是曲率; 但"补线/白化"行必须剔除(它们是直线外推, 曲率恒 0).
+//   量纲: d2 ~= 9500 / R(mm)  (在 25~75 行窗口、28 cm 机位下粗算), 即 R=1m -> 9.5, R=0.5m -> 19.
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_curv_point (uint8 i, int16 *x_out)
+{
+    int16 y = track_uniform_row(i);
+    uint8 src = track_mid_src[y];
+
+    if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { return 0; }
+    if((track_mid_uniform[i] <= 6U) || (track_mid_uniform[i] >= (uint8)(TRACK_W - 6))) { return 0; }
+
+    *x_out = (int16)track_mid_uniform[i];
+    return 1;
+}
+
+static void track_curvature_scan (void)
+{
+    static const uint8 tri[3][3] = {{7U, 10U, 13U}, {8U, 11U, 14U}, {9U, 12U, 15U}};
+    int16 d2[3];
+    uint8 n = 0;
+    uint8 t;
+
+    for(t = 0; t < 3U; t ++)
+    {
+        int16 x0, x1, x2;
+
+        if(0 == track_curv_point(tri[t][0], &x0)) { continue; }
+        if(0 == track_curv_point(tri[t][1], &x1)) { continue; }
+        if(0 == track_curv_point(tri[t][2], &x2)) { continue; }
+        d2[n] = (int16)(x0 - 2 * x1 + x2);
+        n ++;
+    }
+
+    track_debug_curv_n  = n;
+    track_debug_curv_ok = (n > 0U) ? 1U : 0U;
+
+    if(0U == n) { return; }
+    if(1U == n) { track_debug_curv_d2 = d2[0]; return; }
+    if(2U == n) { track_debug_curv_d2 = (int16)((d2[0] + d2[1]) / 2); return; }
+
+    if(d2[0] > d2[1]) { int16 s = d2[0]; d2[0] = d2[1]; d2[1] = s; }
+    if(d2[1] > d2[2]) { int16 s = d2[1]; d2[1] = d2[2]; d2[2] = s; }
+    if(d2[0] > d2[1]) { int16 s = d2[0]; d2[0] = d2[1]; d2[1] = s; }
+    track_debug_curv_d2 = d2[1];
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -865,7 +1034,7 @@ static void track_count_lost (void)
     uint8 far_rows = 0;
     uint8 near_rows = 0;
     int16 la = (int16)track_lookahead_row;
-    int16 near = la + 25;
+    int16 near = la + 30;                               // 28cm 机位: 25 行 * 1.223 = 30
 
     if(near > (TRACK_H - 1))
     {
@@ -1110,7 +1279,7 @@ static void track_deviation (void)
 
     if(la < TRACK_ROI_TOP)        { la = TRACK_ROI_TOP; }
     if(la > (TRACK_H - 1))        { la = TRACK_H - 1; }
-    near = la + 25;
+    near = la + 30;                               // 28cm 机位: 25 行 * 1.223 = 30
     if(near > (TRACK_H - 1))      { near = TRACK_H - 1; }
 
     if(track_control_valid)
@@ -1366,6 +1535,9 @@ void track_clear (void)
             track_mid_uniform[i] = TRACK_W / 2;
         }
     }
+    track_debug_curv_d2 = 0;
+    track_debug_curv_ok = 0;
+    track_debug_curv_n  = 0;
     track_dev          = 0;
     track_dev_norm     = 0;
     track_trend        = 0;
@@ -1409,6 +1581,427 @@ void track_clear (void)
     track_open_pct     = 0;
     track_open_white   = 0;
     track_open_side    = 0;
+    track_ring_reset();                         // V5.4.5
+}
+
+
+//====================================================V5.4.5 环岛状态机(单侧开口+拉线)=====================================
+// 判据: 对左/右边线各扫一遍, 找"连续丢边线/贴边(非实测)"的行段 = 开口.
+//   gap_len   开口长度(行数)
+//   gap_open  1 = 开口一直连到搜索区间近端(没有下沿) => 车已到环岛口
+//   up/low    开口上沿(远角)/下沿(近角) 两个拐点
+// 状态: SEE(远处) -> STRAIGHT -> ENTER(拉线入环) -> INNER(环内不补线) -> EXIT(拉线出环) -> ALIGN -> GO
+// 右环岛: 入口开口在右(岛侧), 出口开口在左(外沿); 左环岛镜像.
+uint8  track_ring_phase = TRACK_RING_NONE;
+int8   track_ring_dir   = TRACK_RING_DIR_DEFAULT;
+track_corner_struct track_corner_low_l, track_corner_low_r;
+track_corner_struct track_corner_mid_l, track_corner_mid_r;
+track_corner_struct track_corner_up_l,  track_corner_up_r;
+uint8  track_ring_gap_len_l  = 0;
+uint8  track_ring_gap_len_r  = 0;
+uint8  track_ring_gap_open_l = 0;
+uint8  track_ring_gap_open_r = 0;
+
+static int16  track_ring_row_shift = 0;         // 串口 ',' '.' 调: 开口/状态行号整体提前/推迟(px)
+static uint32 track_ring_phase_ms  = 0;         // 进入当前状态的时刻
+static uint32 track_ring_see_ms    = 0;         // 进入 SEE 的时刻(总超时用)
+static uint8  track_ring_confirm   = 0;         // 连续确认帧数
+static uint8  track_running        = 0;         // 只在 RUN 时推进状态机(停车不误判)
+static uint8  track_ring_gap_gone  = 0;         // 入环开口消失的连续帧数
+
+void track_set_running (uint8 running) { track_running = running; }
+
+void track_ring_reset (void)
+{
+    track_ring_phase     = TRACK_RING_NONE;
+    track_ring_phase_ms  = 0;
+    track_ring_see_ms    = 0;
+    track_ring_confirm   = 0;
+    track_ring_gap_gone  = 0;
+    track_corner_low_l.found = 0; track_corner_low_r.found = 0;
+    track_corner_mid_l.found = 0; track_corner_mid_r.found = 0;
+    track_corner_up_l.found  = 0; track_corner_up_r.found  = 0;
+    track_ring_gap_len_l  = 0;
+    track_ring_gap_len_r  = 0;
+    track_ring_gap_open_l = 0;
+    track_ring_gap_open_r = 0;
+}
+
+void track_ring_set_dir (int8 dir)   { track_ring_dir = (dir >= 0) ? 1 : -1; }
+int8 track_ring_get_dir (void)       { return track_ring_dir; }
+void track_ring_adjust_row_shift (int16 dir)
+{
+    track_ring_row_shift = (int16)(track_ring_row_shift + dir * 2);
+    if(track_ring_row_shift >  8) { track_ring_row_shift =  8; }
+    if(track_ring_row_shift < -8) { track_ring_row_shift = -8; }
+}
+int16 track_ring_get_row_shift (void) { return track_ring_row_shift; }
+
+static int16 track_ring_row (int16 base_row)
+{
+    return (int16)(base_row + track_ring_row_shift);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     单侧边线"开口"扫描 + 中拐点(鼓包, 诊断用)
+// 参数说明     e       边线数组(track_left 或 track_right)
+//              src     该侧边线来源(1=实测, 0=无效, 2=贴边, 3=外推)
+//              low     开口下沿(近角), 开口连到底部时无
+//              mid     中拐点(边线极值鼓包)
+//              up      开口上沿(远角)
+//              gap_len 开口行数(0=没有开口)
+//              gap_open 1 = 开口连到搜索区间近端(没有下沿) => 车已到环岛口
+//-------------------------------------------------------------------------------------------------------------------
+static void track_ring_corner_side (const uint8 *e, const uint8 *src,
+                                    track_corner_struct *low,
+                                    track_corner_struct *mid,
+                                    track_corner_struct *up,
+                                    uint8 *gap_len,
+                                    uint8 *gap_open)
+{
+    int16 y;
+    int16 s = -1;
+    int16 best_len = 0, best_up_row = -1, best_low_row = -1;
+    int16 vmin = 255, vmax = 0;
+    int16 ymin = -1, ymax = -1;
+    int16 first_v = -1, last_v = -1;
+
+    low->found = 0; low->row = 0; low->x = 0;
+    mid->found = 0; mid->row = 0; mid->x = 0;
+    up->found  = 0; up->row  = 0; up->x  = 0;
+    *gap_len  = 0;
+    *gap_open = 0;
+
+    // ---- 开口扫描: [ROW_MIN, ROW_MAX] 内最长的连续非实测行段 ----
+    for(y = TRACK_CORNER_ROW_MIN; y <= TRACK_CORNER_ROW_MAX; y ++)
+    {
+        if(TRACK_EDGE_MEASURED != src[y])
+        {
+            if(s < 0) { s = y; }
+            if(y == TRACK_CORNER_ROW_MAX)
+            {
+                // 开口一直连到近端: 没有下沿 => 车已到环岛口
+                int16 ln = (int16)(y - s + 1);
+                if((ln >= TRACK_CORNER_GAP_MIN) && (ln <= TRACK_CORNER_GAP_OPEN_MAX) &&
+                   (ln > best_len) && (s > TRACK_CORNER_ROW_MIN) &&
+                   ((s - 1) <= TRACK_CORNER_GAP_OPEN_TOP))
+                {
+                    best_len     = ln;
+                    best_up_row  = (int16)(s - 1);
+                    best_low_row = -1;
+                }
+                s = -1;
+            }
+        }
+        else
+        {
+            if(s >= 0)
+            {
+                int16 ln = (int16)(y - s);
+                if((ln >= TRACK_CORNER_GAP_MIN) && (ln <= TRACK_CORNER_GAP_MAX) &&
+                   (ln > best_len) && (s > TRACK_CORNER_ROW_MIN))
+                {
+                    best_len     = ln;
+                    best_up_row  = (int16)(s - 1);
+                    best_low_row = y;
+                }
+                s = -1;
+            }
+        }
+    }
+    if(best_len > 0)
+    {
+        up->found = 1;
+        up->row   = (uint8)best_up_row;
+        up->x     = e[best_up_row];
+        *gap_len  = (uint8)best_len;
+        if(best_low_row >= 0)
+        {
+            low->found = 1;
+            low->row   = (uint8)best_low_row;
+            low->x     = e[best_low_row];
+        }
+        else
+        {
+            *gap_open = 1;
+        }
+    }
+
+    // ---- 中拐点(鼓包) 只做诊断/备用 ----
+    for(y = TRACK_CORNER_ROW_MIN; y <= TRACK_CORNER_ROW_MAX; y ++)
+    {
+        int16 v;
+        if(TRACK_EDGE_MEASURED != src[y]) { continue; }
+        v = (int16)e[y];
+        if(first_v < 0) { first_v = v; }
+        last_v = v;
+        if(v < vmin) { vmin = v; ymin = y; }
+        if(v > vmax) { vmax = v; ymax = y; }
+    }
+    if((ymin >= 0) && (first_v >= 0))
+    {
+        int16 ref_lo = (first_v < last_v) ? first_v : last_v;
+        int16 ref_hi = (first_v > last_v) ? first_v : last_v;
+        int16 prom_valley = (int16)(ref_lo - vmin);
+        int16 prom_peak   = (int16)(vmax - ref_hi);
+        if((prom_peak >= prom_valley) && (prom_peak >= TRACK_CORNER_MID_PROM))
+        {
+            mid->found = 1; mid->row = (uint8)ymax; mid->x = (uint8)vmax;
+        }
+        else if(prom_valley >= TRACK_CORNER_MID_PROM)
+        {
+            mid->found = 1; mid->row = (uint8)ymin; mid->x = (uint8)vmin;
+        }
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     拉线: 从 (row_a, x_a) 到 (row_b, x_b) 画直线写进 track_mid_fixed[]
+// 备注信息     覆盖区间 = [row_a-UP_ROWS, row_b]; 端点已按 PULL_*_BIAS 内缩(往开口侧偏).
+//-------------------------------------------------------------------------------------------------------------------
+static void track_ring_pull_line (int16 row_a, int16 x_a, int16 row_b, int16 x_b)
+{
+    int16 y, r0, r1, den;
+
+    if(row_a == row_b) { return; }
+    den = (int16)(row_b - row_a);
+    if(row_a < row_b) { r0 = row_a; r1 = row_b; }
+    else              { r0 = row_b; r1 = row_a; }
+    r0 = (int16)(r0 - TRACK_RING_PULL_UP_ROWS);
+    if(r0 < TRACK_ROI_TOP) { r0 = TRACK_ROI_TOP; }
+    if(r1 > (TRACK_H - 1)) { r1 = TRACK_H - 1; }
+    if(r1 <= r0) { return; }
+    for(y = r0; y <= r1; y ++)
+    {
+        int16 v = (int16)(x_a + (int16)(((int32)(x_b - x_a) * (int32)(y - row_a)) / den));
+        if(v < 0) { v = 0; }
+        if(v > (TRACK_W - 1)) { v = TRACK_W - 1; }
+        track_mid_fixed[y]  = (uint8)v;
+        track_mid_src[y]    = TRACK_MID_SINGLE_ESTIMATED;
+        track_edge_valid[y] = 1;
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     找拉线的下方锚点(就近一个"双边实测"的可信中线上)
+//-------------------------------------------------------------------------------------------------------------------
+static int16 track_ring_anchor_row (int16 from_row, int16 *x_out)
+{
+    int16 y;
+    for(y = (int16)(from_row + 2); y < (TRACK_H - 1); y ++)
+    {
+        if((TRACK_MID_BOTH_MEASURED == track_mid_src[y]) && track_edge_valid[y])
+        {
+            *x_out = (int16)track_mid_fixed[y];
+            return y;
+        }
+    }
+    *x_out = (int16)(TRACK_W / 2);
+    return (int16)(TRACK_H - 8);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     环岛状态机
+// 备注信息     右环岛: 岛侧=右边线(入环开口), 出口侧=左边线(出环开口); 左环岛镜像.
+//-------------------------------------------------------------------------------------------------------------------
+static void track_ring_state_machine (void)
+{
+    uint32 now = system_tick_ms;
+    track_corner_struct *island_up, *outer_up;
+    uint8 island_gap, island_open, outer_gap, outer_open, outer_len;
+    int16 y_anchor, x_anchor, x_corner;
+
+    if(track_ring_dir >= 0)      // 右环岛: 岛在右侧, 出口开口在左边线
+    {
+        island_up   = &track_corner_up_r;
+        island_gap  = track_ring_gap_len_r;
+        island_open = track_ring_gap_open_r;
+        outer_up    = &track_corner_up_l;
+        outer_gap   = track_ring_gap_len_l;
+        outer_open  = track_ring_gap_open_l;
+        outer_len   = track_ring_gap_len_l;
+    }
+    else                          // 左环岛镜像
+    {
+        island_up   = &track_corner_up_l;
+        island_gap  = track_ring_gap_len_l;
+        island_open = track_ring_gap_open_l;
+        outer_up    = &track_corner_up_r;
+        outer_gap   = track_ring_gap_len_r;
+        outer_open  = track_ring_gap_open_r;
+        outer_len   = track_ring_gap_len_r;
+    }
+
+    switch(track_ring_phase)
+    {
+        case TRACK_RING_NONE:
+        default:
+            if(0 != island_gap) { track_ring_confirm ++; }
+            else                { track_ring_confirm = 0; }
+            if(track_ring_confirm >= TRACK_RING_CONFIRM_FRAMES)
+            {
+                track_ring_phase    = TRACK_RING_SEE;
+                track_ring_see_ms   = now;
+                track_ring_phase_ms = now;
+                track_ring_confirm  = 0;
+            }
+            break;
+
+        case TRACK_RING_SEE:
+            // 看见环岛入口: 先直行, 等开口上沿靠近再拉线
+            track_ring_phase    = TRACK_RING_STRAIGHT;
+            track_ring_phase_ms = now;
+            break;
+
+        case TRACK_RING_STRAIGHT:
+            if((0 != island_gap) &&
+               ((island_up->row >= (uint8)track_ring_row(TRACK_RING_ENTER_ROW)) || (0 != island_open)))
+            {
+                track_ring_phase    = TRACK_RING_ENTER;
+                track_ring_phase_ms = now;
+            }
+            else if((now - track_ring_phase_ms) > TRACK_RING_ENTER_TIMEOUT_MS)
+            {
+                track_ring_phase    = TRACK_RING_ENTER;
+                track_ring_phase_ms = now;
+            }
+            break;
+
+        case TRACK_RING_ENTER:
+        {
+            // 拉线入环: 从开口上沿往岛侧内缩 PULL_ENTER_BIAS, 拉到下方可信中线
+            if(0 != island_gap)
+            {
+                x_corner = (track_ring_dir >= 0) ?
+                           (int16)((int16)island_up->x - (int16)TRACK_RING_PULL_ENTER_BIAS) :
+                           (int16)((int16)island_up->x + (int16)TRACK_RING_PULL_ENTER_BIAS);
+                y_anchor = track_ring_anchor_row((int16)island_up->row, &x_anchor);
+                track_ring_pull_line((int16)island_up->row, x_corner, y_anchor, x_anchor);
+                track_ring_gap_gone = 0;
+            }
+            else
+            {
+                track_ring_gap_gone ++;
+            }
+            if((track_ring_gap_gone >= TRACK_RING_CONFIRM_FRAMES) ||
+               ((0 != island_gap) && (island_up->row >= (uint8)track_ring_row(TRACK_RING_INNER_ROW))) ||
+               ((now - track_ring_phase_ms) > TRACK_RING_ENTER_TIMEOUT_MS))
+            {
+                track_ring_phase    = TRACK_RING_INNER;
+                track_ring_phase_ms = now;
+                track_ring_confirm  = 0;        /* 环内确认计数从 0 开始, 防提前判出环 */
+            }
+            break;
+        }
+
+        case TRACK_RING_INNER:
+            // 环内不补线: 交给现有单边补线; 等外沿(出口侧)出现开口
+            if((0 != outer_gap) && (0 == outer_open) && (outer_len >= TRACK_RING_EXIT_GAP_MIN))
+            {
+                track_ring_confirm ++;
+            }
+            else
+            {
+                track_ring_confirm = 0;
+            }
+            if((track_ring_confirm >= TRACK_RING_CONFIRM_FRAMES) &&
+               ((now - track_ring_phase_ms) >= TRACK_RING_INNER_MIN_MS) &&
+               (outer_up->row >= (uint8)track_ring_row(TRACK_RING_EXIT_ROW)))
+            {
+                track_ring_phase    = TRACK_RING_EXIT;
+                track_ring_phase_ms = now;
+            }
+            else if((now - track_ring_see_ms) > TRACK_RING_TIMEOUT_MS)
+            {
+                track_ring_phase    = TRACK_RING_ALIGN;
+                track_ring_phase_ms = now;
+            }
+            break;
+
+        case TRACK_RING_EXIT:
+            // 拉线出环: 从出口开口上沿往出口侧内缩 PULL_EXIT_BIAS, 往出口方向拉
+            if(0 != outer_gap)
+            {
+                x_corner = (track_ring_dir >= 0) ?
+                           (int16)((int16)outer_up->x + (int16)TRACK_RING_PULL_EXIT_BIAS) :
+                           (int16)((int16)outer_up->x - (int16)TRACK_RING_PULL_EXIT_BIAS);
+                y_anchor = track_ring_anchor_row((int16)outer_up->row, &x_anchor);
+                track_ring_pull_line((int16)outer_up->row, x_corner, y_anchor, x_anchor);
+                if(outer_up->row < (uint8)track_ring_row(TRACK_RING_ALIGN_ROW))
+                {
+                    track_ring_phase    = TRACK_RING_ALIGN;
+                    track_ring_phase_ms = now;
+                }
+            }
+            else
+            {
+                track_ring_phase    = TRACK_RING_ALIGN;
+                track_ring_phase_ms = now;
+            }
+            break;
+
+        case TRACK_RING_ALIGN:
+            // 出环后摆正: 开口还在就继续拉过渡线, 400 ms 或中线恢复双边后交回循迹
+            if(0 != outer_gap)
+            {
+                x_corner = (track_ring_dir >= 0) ?
+                           (int16)((int16)outer_up->x + (int16)TRACK_RING_PULL_EXIT_BIAS) :
+                           (int16)((int16)outer_up->x - (int16)TRACK_RING_PULL_EXIT_BIAS);
+                y_anchor = track_ring_anchor_row((int16)outer_up->row, &x_anchor);
+                track_ring_pull_line((int16)outer_up->row, x_corner, y_anchor, x_anchor);
+            }
+            if(((now - track_ring_phase_ms) > 400U) ||
+               ((0 == outer_gap) &&
+                (TRACK_MID_BOTH_MEASURED == track_mid_src[track_lookahead_row])))
+            {
+                track_ring_phase    = TRACK_RING_GO;
+                track_ring_phase_ms = now;
+            }
+            break;
+
+        case TRACK_RING_GO:
+            if(TRACK_MID_BOTH_MEASURED == track_mid_src[track_lookahead_row])
+            {
+                track_ring_phase = TRACK_RING_NONE;
+            }
+            else if((now - track_ring_phase_ms) > 700U)
+            {
+                track_ring_phase = TRACK_RING_NONE;
+            }
+            break;
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     环岛处理入口(每帧, 在 track_complete 之后调用)
+// 备注信息     IDLE/停车时只更新诊断量, 不推进状态机、不拉线, 防止停车时误判.
+//-------------------------------------------------------------------------------------------------------------------
+static void track_ring_process (void)
+{
+    track_ring_corner_side(track_left, track_left_src,
+                           &track_corner_low_l, &track_corner_mid_l, &track_corner_up_l,
+                           &track_ring_gap_len_l, &track_ring_gap_open_l);
+    track_ring_corner_side(track_right, track_right_src,
+                           &track_corner_low_r, &track_corner_mid_r, &track_corner_up_r,
+                           &track_ring_gap_len_r, &track_ring_gap_open_r);
+
+    if(0 == track_running)
+    {
+        track_ring_reset();
+        return;
+    }
+#if TRACK_RING_ENABLE
+    track_ring_state_machine();
+#else
+    // V5.4.6: 状态机隔离. 拐点/开口诊断量照常算(日志 ring_up/ring_gap 仍然有效).
+    //   仍然调用一次状态机, 只是每帧把相位打回 NONE: 这样拉线/摆正/入环永远进不去,
+    //   而 track_ring_pull_line / anchor_row 等静态函数保持被引用, 不产生 unreferenced 警告.
+    track_ring_state_machine();
+    track_ring_phase    = TRACK_RING_NONE;
+    track_ring_phase_ms = system_tick_ms;
+    track_ring_confirm  = 0;
+    track_ring_gap_gone = 0;
+#endif
 }
 
 void track_process (void)
@@ -1430,9 +2023,11 @@ void track_process (void)
     track_edges();
     track_complete();
     track_geometry_scan(track_w_a_milli);       // V5.4.4: 用本帧最终 a 再算一次, 发布给 element.c 与日志
+    track_ring_process();                       // V5.4.5: 环岛拐点+状态机+拉线(只改 mid_fixed)
     track_limit_slew();
     track_smooth_mid();
     track_resample();
+    track_curvature_scan();                     // V5.4.6: 20 点中线 -> 曲率(给 ! 前瞻调度用)
     track_count_lost();
     track_detect_narrow();
     track_deviation();

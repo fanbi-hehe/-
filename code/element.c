@@ -96,6 +96,34 @@ void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
 
     present = el_open_present();
 
+    // V5.4.5: 环岛状态机(track_ring_phase)接管时, 元素层只负责降速;
+    //   判别/拉线全在 track.c 的环岛状态机里, 这里不再按开口量判 OPEN/RING, 也不再保持转向.
+    if(TRACK_RING_NONE != track_ring_phase)
+    {
+        el_state        = ELEMENT_STATE_NONE;
+        el_type         = ELEMENT_TYPE_RING;
+        el_pending      = 0;
+        el_last_exit_ms = now_ms;
+        if(0 != running)
+        {
+            element_guidance.active     = 1;
+            element_guidance.state      = ELEMENT_STATE_RING;
+            element_guidance.type       = ELEMENT_TYPE_RING;
+            element_guidance.dir        = track_ring_dir;
+            element_guidance.base_scale = ELEMENT_RING_BASE_SCALE;
+        }
+        else
+        {
+            element_guidance.active     = 0;
+            element_guidance.state      = ELEMENT_STATE_NONE;
+            element_guidance.type       = ELEMENT_TYPE_NONE;
+            element_guidance.dir        = 0;
+            element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
+        }
+        element_guidance.hold_valid = 0;
+        return;
+    }
+
     if(ELEMENT_STATE_NONE == el_state)
     {
         if(0 == present)
@@ -167,16 +195,17 @@ void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
     if((ELEMENT_STATE_NONE != el_state) && (0 != running))
     {
         element_guidance.active = 1;
+        // V5.4.4 白天: 不再锁转向. 开口里的中线由 track.c 的 track_fill_open_mid() 保证连续,
+        // 元素层只负责降速; 转向完全交给控制律(锁转向已实测三次失败).
         if(ELEMENT_STATE_RING == el_state)
         {
             element_guidance.base_scale = ELEMENT_RING_BASE_SCALE;
-            element_guidance.hold_valid = 0;                    // 环里让真实单边补线继续主导
         }
         else
         {
             element_guidance.base_scale = ELEMENT_OPEN_BASE_SCALE;
-            element_guidance.hold_valid = 1;                    // 开口里别追被补出来的中线
         }
+        element_guidance.hold_valid = 0;
     }
     else
     {

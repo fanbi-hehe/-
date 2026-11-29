@@ -27,9 +27,11 @@
 #define TRACK_UNIFORM_NUM       (20)                    // 中线均匀化后的采样点数
 
 //====================================================2. 参数==========================================================
-#define TRACK_LOOKAHEAD_ROW     (60)                    // 默认前瞻行, 越小看近处、越大看远处（低机位太远只剩细缝, 噪声大）
-#define TRACK_LOOKAHEAD_MIN     (25)                    // 动态前瞻行的下限
-#define TRACK_LOOKAHEAD_MAX     (95)                    // 动态前瞻行的上限
+#define TRACK_LOOKAHEAD_ROW     (59)                    // V5.4.4: 28cm 机位. 40 是 20cm 机位下实车验证过的标定行;
+                                                        //   2026-11-29 直道实拍拟合 a=1390 / v_vp=-26.9, 按"预瞄行模型宽度不变"
+                                                        //   换算 y' = -27 + 1.223*(y+30) => 59. 预瞄行的像素偏差/半宽/增益全不变.
+#define TRACK_LOOKAHEAD_MIN     (40)                    // 动态前瞻行的下限
+#define TRACK_LOOKAHEAD_MAX     (119)                    // 动态前瞻行的上限
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
 #define TRACK_MAX_WIDTH         (150)                   // 宽于此宽度视为无效宽道, 不参与半宽估计
 #define TRACK_MAX_RUNS          (8)                     // 每行最多保存的白段数
@@ -74,8 +76,15 @@
 //   v_vp = 消失点行号, 只由俯角决定, 当常量;
 //   a    = W*cos(theta)/h, 由赛道宽度/相机高度/俯角合成, 每帧用"双边实测行"估一次.
 //   2026-11-28 实帧拟合: a≈1.67~1.78, v_vp≈-27~-33 (5 帧环岛/R2>0.99), 故默认 1.70 / -30.
-#define TRACK_W_VVP             (-30)           // 消失点行号(图像坐标, 允许在画面外)
-#define TRACK_W_A_DEFAULT       (1700U)         // a*1000 默认值(标定量), 首次成功拟合前使用
+//   2026-11-29 28cm 机位一帧直道实拍: a=1.390, v_vp=-26.9 (R2=0.9999, 96 行) —— 模型是图像空间的,
+//   所以抬高机位后不再猜"高度比", 直接拿实帧拟合值, 所有行号用它换算.
+#define TRACK_W_VVP             (-27)           // 消失点行号(图像坐标, 允许在画面外); 28cm 实拍拟合 -26.9
+#define TRACK_W_A_DEFAULT       (1390U)         // a*1000 默认值(标定量), 首次成功拟合前使用
+                                                //   2026-11-29 光心抬到 28cm 后一帧直道实拍拟合: a=1390, R2=0.9999 (96 行)
+#define TRACK_W_A_FREEZE        (1)             // V5.4.4 夜: 1 = a 固定为 TRACK_W_A_DEFAULT, 不学习
+                                                //   a=W*cos(theta)/h 是安装常量(相机高度/俯角/赛道宽),
+                                                //   实测弯道里会漂 +9~32%(弦长), 失明/搬运时会被污染后锁死,
+                                                //   所以冻结: 上电即默认值(28cm 机位 1390), 只保留 w_fit 诊断.
 #define TRACK_W_A_ABS_MIN       (300U)          // a*1000 绝对下限
 #define TRACK_W_A_ABS_MAX       (4000U)         // a*1000 绝对上限
 #define TRACK_W_A_RATCHET_LO    (50U)           // 已有效时相对当前值允许的下沿(%)
@@ -100,17 +109,19 @@
 // 所以本文件只负责把这件事量化成帧级观测量, 不做任何判决; 判决(十字/环岛)放在 element.c,
 // 靠时间维去分: 开口一闪而过 = 十字/通过型开口, 一直开着 = 环岛.
 //
-// 行区间不是随便取的. w(y) = a*(y-v_vp) 在 y ≈ 81 处等于画面宽 188, 也就是说:
-//   y < 81 的行, 正常路面本来就应该比画面窄 —— 只有这些行能判"宽没宽";
-//   y > 81 的行本来就是满幅全白, 拿它们判开口等于拿几何必然当异常.
-// band 取 [15, 64]: 上界 64 对应模型宽 160 px(留 28 px 余量), 下界 15 约 1.1 m, 更远处只剩背景/反光.
-// near 行(>= 40, 约 0.55 m 以内)才算"车已经到开口跟前"; 只有远处几行变宽只是"看见了", 不是"进去了".
+// 行区间不是随便取的(行号原按 20cm 机位标注; 28cm 机位按 y' = -27 + 1.223*(y+30) 换算, 保持各行模型像素宽度不变).
+// w(y) = a*(y-v_vp) 在 20cm 机位 y ≈ 81 处等于画面宽 188; 28cm(a=1390) 要到 y ≈ 108 才等于画面宽,
+//   实测底部 100~119 行贴边(整行白). 正常路面本来就比画面窄的行才能判"宽没宽"; 满幅全白的行拿它们判开口
+//   等于拿几何必然当异常.
+// band 取 20cm:[15,64] -> 28cm:[28,88]: 上界对应模型宽 160 px(留 28 px 余量), 下界模型宽 76 px, 更远处只剩背景/反光.
+// near 行 20cm:>=40 -> 28cm:>=59 才算"车已经到开口跟前"; 只有远处几行变宽只是"看见了", 不是"进去了".
 // 实测意义: 17 帧元素实拍里, 用 near 判据后十字 5/8、环岛 2/9 命中, 白场 7/7(本来就是白纸),
 // 20 cm 标定靶 0/6; 不用 near 判据时环岛的正常路面帧也会被远端亮背景带成假阳性.
-#define TRACK_OPEN_ROW_LO       (15)            // 判开口的行区间下界(远处)
-#define TRACK_OPEN_ROW_HI       (64)            // 判开口的行区间上界(近处, 模型宽 160 px)
-#define TRACK_OPEN_NEAR_ROW     (40)            // 记入 open_near 的行号门槛
+#define TRACK_OPEN_ROW_LO       (28)            // 判开口的行区间下界(远处); 20cm 机位是 15
+#define TRACK_OPEN_ROW_HI       (88)            // 判开口的行区间上界(近处, 模型宽 160 px); 20cm 机位是 64
+#define TRACK_OPEN_NEAR_ROW     (59)            // 记入 open_near 的行号门槛; 20cm 机位是 40
 #define TRACK_OPEN_WIDE_PCT     (125)           // 实测宽 >= 模型宽 *125% 判该行张开
+#define TRACK_FILL_OPEN_MIN_ROWS (4)            // V5.4.4 白天: 带内张开行 >= 此值才做"开口补线"
 
 extern uint8 track_open_rows;                   // band 内张开行数(含整行全白)
 extern uint8 track_open_near;                   // 其中位于 y >= TRACK_OPEN_NEAR_ROW 的行数
@@ -118,6 +129,75 @@ extern uint8 track_open_run;                    // 最长连续张开行数
 extern uint8 track_open_pct;                    // 最大 实测/模型 百分比(整行全白记 250)
 extern uint8 track_open_white;                  // 张开行里"整行全白"的行数
 extern int8  track_open_side;                   // 张开偏向: +1 右侧出界, -1 左侧出界, 0 对称/不明
+
+//====================================================2d. V5.4.5 环岛（单侧开口 + 拉线）状态机==============
+// 参考 CSDN《智能车学习日记【四】————环岛》的做法, 判据用实测最稳的"单侧开口":
+//   环岛入口/出口在图像上都是"某一侧边线连续丢一段(贴边到画面外)" —— 就是开口(死区).
+//   开口上沿(远角)/下沿(近角)/长度 + "开口是否连到底部(入环口)":
+//     1) 开口两端都有实测行      -> 远处看见环岛入口(SEE/STRAIGHT)
+//     2) 开口一直连到近端没有下沿 -> 车已经到了环岛口, 拉线入环(ENTER)
+//     3) 开口消失, 岛侧变成连续单边 -> 环内(INNER, 不补线)
+//     4) 外沿(出口侧)出现开口     -> 拉线出环(EXIT), 之后摆正/恢复
+// 右环岛: 岛在右 => 入口开口在右边线, 出口开口在左边线; 左环岛镜像(track_ring_dir=-1, 串口 '5').
+typedef enum
+{
+    TRACK_RING_NONE = 0,        // 0 不在环岛
+    TRACK_RING_SEE,             // 1 远处看见并判出环岛
+    TRACK_RING_STRAIGHT,        // 2 环岛直行部分
+    TRACK_RING_ENTER,           // 3 拉线转入环岛
+    TRACK_RING_INNER,           // 4 环内转弯(不补线)
+    TRACK_RING_EXIT,            // 5 拉线出环
+    TRACK_RING_ALIGN,           // 6 出环后摆正(继续往出口方向)
+    TRACK_RING_GO              // 7 拉线直行, 等中线恢复
+} track_ring_phase_enum;
+
+typedef struct
+{
+    uint8 found;                // 1 = 本帧找到
+    uint8 row;                  // 拐点所在行
+    uint8 x;                    // 拐点 x
+} track_corner_struct;
+
+#define TRACK_RING_ENABLE           (0)         // V5.4.6: 0 = 隔离环岛状态机, 只留拐点/开口诊断
+                                                //   2026-11-29 实测: 入口只要 3 帧 gap 就进 SEE, SEE->STRAIGHT 无条件,
+                                                //   STRAIGHT 900 ms 兜底强制进 ENTER, INNER 只有出口开口或 9 s 总超时能出;
+                                                //   结果整圈 99% 的帧锁在 INNER, base 被 ELEMENT_RING_BASE_SCALE 压到 78%.
+                                                //   关掉后 element.c 走自己的 OPEN/RING 判据(V5.4.4 行为), 环岛代码保留待修.
+#define TRACK_RING_DIR_DEFAULT      (1)         // +1 = 右环岛(顺时针, 出口左), -1 = 左环岛(镜像)
+#define TRACK_CORNER_GAP_MIN        (6)         // 单侧连续"丢边线/贴边"行 >= 此值算一个开口
+#define TRACK_CORNER_GAP_MAX        (70)        // 两端都有下沿时开口最长行数(防把底部整片白区当开口)
+#define TRACK_CORNER_GAP_OPEN_MAX   (100)       // 开口连到底部(入环口)时的最长行数
+#define TRACK_CORNER_GAP_OPEN_TOP   (84)        // 开口连到底部时, 上沿必须高于这一行才算"环岛口";
+                                                //   (底部整片白区的上沿在 95~112 行, 必须排除, 否则会被当成出口开口)
+#define TRACK_CORNER_ROW_MIN        (6)         // 开口/拐点搜索行区间(行号越大越近; 弯接环岛时开口可能从很远处就出现)
+#define TRACK_CORNER_ROW_MAX        (112)
+#define TRACK_CORNER_MID_PROM       (7)         // 中拐点(鼓包)突出度(px), 只做诊断/备用
+#define TRACK_RING_CONFIRM_FRAMES   (3)         // 判环/失去开口的连续确认帧数
+#define TRACK_RING_INNER_MIN_MS     (800U)      // 环内至少待这么久才允许判出口(防一进环就误判出环)
+#define TRACK_RING_EXIT_GAP_MIN     (10)        // 出环开口最短行数(底部白区是"连到底"的开口, 不算)
+#define TRACK_RING_ENTER_ROW        (44)        // 开口上沿低到这一行 => 准备拉线入环
+#define TRACK_RING_INNER_ROW        (60)        // 开口上沿更低 => 直接进环内
+#define TRACK_RING_EXIT_ROW         (46)        // 出口侧开口上沿低到这一行 => 拉线出环
+#define TRACK_RING_ALIGN_ROW        (58)        // 出口开口上沿过低 => 摆正
+#define TRACK_RING_PULL_ENTER_BIAS  (30)        // 入环拉线端点相对开口边线内缩(px)
+#define TRACK_RING_PULL_EXIT_BIAS   (30)        // 出环拉线端点相对开口边线内缩(px)
+#define TRACK_RING_PULL_UP_ROWS     (25)        // 拉线向远端延伸行数(让前瞻行也落在拉线上)
+#define TRACK_RING_TIMEOUT_MS       (9000U)     // 状态机总超时(从 SEE 起算)
+#define TRACK_RING_ENTER_TIMEOUT_MS (900U)      // STRAIGHT/ENTER 卡住兜底
+
+extern uint8  track_ring_phase;
+extern int8   track_ring_dir;
+extern track_corner_struct track_corner_low_l, track_corner_low_r;
+extern track_corner_struct track_corner_mid_l, track_corner_mid_r;
+extern track_corner_struct track_corner_up_l,  track_corner_up_r;
+extern uint8  track_ring_gap_len_l,   track_ring_gap_len_r;
+extern uint8  track_ring_gap_open_l,  track_ring_gap_open_r;
+void  track_ring_reset(void);
+void  track_ring_set_dir(int8 dir);
+int8  track_ring_get_dir(void);
+void  track_ring_adjust_row_shift(int16 dir);
+int16 track_ring_get_row_shift(void);
+void  track_set_running(uint8 running);
 
 // V5.4.4: 用上一帧的开口量反过来闸住 a 的学习.
 // 2026-11-29 实测: 十字 6 帧自由拟合出 a=1729~2029(比标定值高 2%~19%), w_fit 却有 61~89 ——
@@ -132,6 +212,10 @@ extern uint8  track_debug_la_src;               // 本帧前瞻行中线的来源(TRACK_MI
 extern uint16 track_debug_w_a_milli;            // 本帧实际使用的 a*1000
 extern uint8  track_debug_w_fit;                // 本帧拟合合格行占比(%), 0 = 本帧未更新
 extern uint8  track_debug_w_valid;              // 1 = 本帧的 a 已被实帧确认; 0 = 仍在用默认 a
+// V5.4.6: 前瞻调度的曲率观测量(三点二阶差分, 见 track_curvature_scan)
+extern int16  track_debug_curv_d2;              // x'' 的离散二阶差分(px, 跨 3 个采样点 = 18.8 行), 有符号
+extern uint8  track_debug_curv_ok;              // 1 = 至少有一组三点全部来自实测(BOTH/SINGLE)
+extern uint8  track_debug_curv_n;               // 本帧有效三点组数 0~3
 extern int16  track_dev_raw;                    // 帧间限幅之前的原始偏差
 
 typedef enum

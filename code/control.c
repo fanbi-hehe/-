@@ -24,12 +24,15 @@ static uint32 ctrl_last_vision_ms = 0;
 static uint32 ctrl_frame_dt_ms = 20;
 static uint32 ctrl_last_la_change_ms = 0;
 static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
+static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=FAR 1=MID 2=NEAR, -1=未初始化
+static uint8 ctrl_la_confirm = 0;            // V5.4.6: 变近的连续确认计数
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static uint8 ctrl_ff_lut_enabled = CTRL_FF_LUT_DEFAULT;
 static uint8 ctrl_speed_planner_enabled = CTRL_SPEED_PLANNER_DEFAULT;
 static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
+static float ctrl_dev_kp_ref = CTRL_DEV_KP_DEFAULT;   // V5.4.6: 用户调的绑定参数(在 REF_ROW 上)
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
 static float ctrl_trend_ff = CTRL_TREND_FF_DEFAULT;
 static float ctrl_turn_ratio = 0.0f;
@@ -64,6 +67,7 @@ static int32 ctrl_cal_sum = 0;
 // V5.4.4: 元素层. 几何失效时把转向保持成"进入那一刻的样子", 不追被补出来的中线.
 static uint8 ctrl_element_active_last = 0;
 static float ctrl_element_hold_ratio   = 0.0f;
+static uint8 ctrl_element_hold_last   = 0;      // V5.4.4 夜3: hold_valid 上一帧值, 0->1 时才采样保持值
 
 typedef struct
 {
@@ -121,6 +125,13 @@ typedef struct
     uint8 open_rows;            // band 内张开行数
     uint8 open_pct;             // 最大 实测/模型 百分比
     uint8 open_run;             // 最长连续张开行数
+    uint8 ring_phase;           // V5.4.5: 环岛状态机阶段(0=不在环岛)
+    uint8 ring_up;              // V5.4.5: 岛侧上拐点行号(255=本帧没找到)
+    uint8 ring_exit;            // V5.4.5: 出口侧中拐点行号(255=本帧没找到)
+    uint8 ring_gap;             // V5.4.5: 岛侧开口长度(行)
+    uint8 ring_open;            // V5.4.5: 岛侧开口连到底(=1, 车已到环岛口)
+    uint8 ring_ogap;            // V5.4.5: 出口侧(外沿)开口长度
+    uint8 ring_oopen;           // V5.4.5: 出口侧开口连到底(=1, 底部白区, 不算出口)
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -272,6 +283,23 @@ static void ctrl_log_write (void)
     ctrl_log[i].open_rows = track_open_rows;
     ctrl_log[i].open_pct = track_open_pct;
     ctrl_log[i].open_run = track_open_run;
+    ctrl_log[i].ring_phase = track_ring_phase;
+    if(track_ring_dir >= 0)
+    {
+        ctrl_log[i].ring_up   = track_corner_up_r.found ? track_corner_up_r.row : 255U;
+        ctrl_log[i].ring_exit = track_corner_up_l.found ? track_corner_up_l.row : 255U;
+        ctrl_log[i].ring_ogap = track_ring_gap_len_l;
+        ctrl_log[i].ring_oopen = track_ring_gap_open_l;
+    }
+    else
+    {
+        ctrl_log[i].ring_up   = track_corner_up_l.found ? track_corner_up_l.row : 255U;
+        ctrl_log[i].ring_exit = track_corner_up_r.found ? track_corner_up_r.row : 255U;
+        ctrl_log[i].ring_ogap = track_ring_gap_len_r;
+        ctrl_log[i].ring_oopen = track_ring_gap_open_r;
+    }
+    ctrl_log[i].ring_gap  = (track_ring_dir >= 0) ? track_ring_gap_len_r  : track_ring_gap_len_l;
+    ctrl_log[i].ring_open = (track_ring_dir >= 0) ? track_ring_gap_open_r : track_ring_gap_open_l;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -551,6 +579,44 @@ void control_calibrate (void)
     ctrl_state = CTRL_CALIB;
 }
 
+//-------------------------------------------------------------------------------------------------------------------
+// V5.4.6: Kd 与前瞻行绑定
+//   Kd 的物理含义是 W/(L*f), 所以换个前瞻行就必须换 Kd, 否则等于换增益.
+//   11-29 的教训: LA=45(500mm) 配 Kd=0.0023, 几何上该配 0.0020, 高了 15% -> S 弯更难看.
+//   现在只让用户调 "REF_ROW 上的 Kd", 实际值 = ref * 403/L(当前行), 配对永远成立.
+//   距离表 = docs/技术文档.md 第6节的实测行->距离, 经 y' = -27 + 1.223(y+30) 换到 28 cm 机位
+//   (见 docs/调试文档.md 3.6). **换机位必须重算这两张表**.
+//-------------------------------------------------------------------------------------------------------------------
+static const uint8  ctrl_la_row_tab[9]  = {40, 45, 50, 55, 60, 65, 70, 75, 80};
+static const uint16 ctrl_la_dist_tab[9] = {546, 500, 461, 426, 395, 368, 343, 322, 301};
+
+static float ctrl_la_distance_mm (uint8 row)
+{
+    uint8 i;
+    float pos;
+
+    if(row <= ctrl_la_row_tab[0]) { return (float)ctrl_la_dist_tab[0]; }
+    for(i = 1; i < 9U; i ++)
+    {
+        if(row <= ctrl_la_row_tab[i])
+        {
+            pos = (float)(row - ctrl_la_row_tab[i - 1]) /
+                  (float)(ctrl_la_row_tab[i] - ctrl_la_row_tab[i - 1]);
+            return (float)ctrl_la_dist_tab[i - 1] +
+                   pos * (float)((int16)ctrl_la_dist_tab[i] - (int16)ctrl_la_dist_tab[i - 1]);
+        }
+    }
+    return (float)ctrl_la_dist_tab[8];
+}
+
+static void ctrl_dev_kp_bind (void)
+{
+    float dist = ctrl_la_distance_mm(track_lookahead_row);
+
+    if(dist < 1.0f) { dist = 1.0f; }
+    ctrl_dev_kp = ctrl_dev_kp_ref * (CTRL_DEV_KP_REF_MM / dist);
+}
+
 static float ctrl_ratio_limited (float target, uint32 dt_ms)
 {
     float delta;
@@ -563,54 +629,99 @@ static float ctrl_ratio_limited (float target, uint32 dt_ms)
 
 static void ctrl_auto_lookahead_update (uint32 now_ms)
 {
-    static const uint16 speed_table[] = {0, 14, 24, 36, 48};
-    static const uint8 row_table[] = {60, 60, 55, 50, 45};
-    float speed;
-    uint8 i;
-    uint8 row;
+    static const uint8 row_tab[3] = {CTRL_LA_ROW_FAR, CTRL_LA_ROW_MID, CTRL_LA_ROW_NEAR};
+    int8  old_band;
+    int16 curv;
+    int16 row;
+    int16 target;
 
     if(0 == ctrl_auto_lookahead) { return; }
     if((now_ms - ctrl_last_la_change_ms) < CTRL_LA_CHANGE_MIN_MS) { return; }
 
-    speed = ctrl_absf(ctrl_base_out_f);
-    row = row_table[0];
-    for(i = 1; i < 5; i ++)
+    row = (int16)track_lookahead_row;
+
+    // 刚打开 ! : 按当前行推断档位, 不要一上来就跳
+    if(ctrl_la_band < 0)
     {
-        if(speed <= (float)speed_table[i])
-        {
-            float span = (float)(speed_table[i] - speed_table[i - 1]);
-            float position = (speed - (float)speed_table[i - 1]) / span;
-            position = ctrl_clampf(position, 0.0f, 1.0f);
-            row = (uint8)ctrl_round_i16((float)row_table[i - 1] +
-                  position * (float)(row_table[i] - row_table[i - 1]));
-            break;
-        }
-        row = row_table[i];
+        if(row <= (int16)(CTRL_LA_ROW_NEAR + 4U))      { ctrl_la_band = 2; }
+        else if(row <= (int16)(CTRL_LA_ROW_MID + 4U))  { ctrl_la_band = 1; }
+        else                                           { ctrl_la_band = 0; }
     }
-    if(row != track_lookahead_row)
+
+    // 曲率不可用(补线/白化/出画)时保持当前档, 不要跳回直道档
+    if(0 == track_debug_curv_ok) { return; }
+
+    curv = track_debug_curv_d2;
+    if(curv < 0) { curv = (int16)(-curv); }
+
+    old_band = ctrl_la_band;
+    if(old_band < 2)
     {
-        track_set_lookahead(row);
+        if(curv > (int16)(CTRL_CURV_D2_NEAR + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
+        else if(curv > (int16)(CTRL_CURV_D2_MID + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
+    }
+    else
+    {
+        if(curv < (int16)(CTRL_CURV_D2_MID - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
+        else if(curv < (int16)(CTRL_CURV_D2_NEAR - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+    }
+
+    // 档号变大 = 行号变小 = 看得更近 = 增益升高: 要连续确认;
+    // 档号变小 = 看得更远 = 增益下降: 立即生效, 不必确认.
+    if(ctrl_la_band > old_band)
+    {
+        if(++ ctrl_la_confirm < CTRL_LA_NEAR_CONFIRM) { ctrl_la_band = old_band; }
+        else { ctrl_la_confirm = 0; }
+    }
+    else
+    {
+        ctrl_la_confirm = 0;
+    }
+
+    target = (int16)row_tab[(uint8)ctrl_la_band];
+    if(target < row)
+    {
+        row -= (int16)CTRL_LA_STEP_ROWS;
+        if(row < target) { row = target; }
+    }
+    else if(target > row)
+    {
+        row += (int16)CTRL_LA_STEP_ROWS;
+        if(row > target) { row = target; }
+    }
+
+    if(row != (int16)track_lookahead_row)
+    {
+        track_set_lookahead((uint8)row);
+        ctrl_dev_kp_bind();                         // 行变了同一帧就把 Kd 重算掉, 不留一帧空档
         ctrl_last_la_change_ms = now_ms;
     }
 }
 
 static float ctrl_curve_speed_limit (float ratio)
 {
-    static const float ratio_table[5] = {0.0f, 0.08f, 0.16f, 0.24f, 0.30f};
-    static const uint16 speed_table[5] = {60, 48, 36, 28, 24};
+    // V5.4.6: 表改成'允许的外轮速度 W_out', 返回 W_out/(1+|ratio|), 不再直接给 base.
+    //   V5.4.5 那版把 base 当限速, 于是直道上 0.05~0.12 的常态 |ratio|(偏置造成)
+    //   就被当成弯道: 2026-11-29 实测 263/400 帧 base_out<=22.4, base=30 根本跑不出来.
+    //   现在 W_out 在 |ratio|<=0.10 保持 30(0.60 m/s), 0.20 以后回到 24;
+    //   即 ratio>=0.20 时与 V5.4.4 的 24/(1+|ratio|) 逐点相等(满舵 18.46), 弯道行为不变.
+    static const float ratio_table[4] = {0.0f, 0.10f, 0.20f, 0.30f};
+    static const uint16 wout_table[4] = {30, 30, 24, 24};
+    float wout;
     uint8 i;
     ratio = ctrl_absf(ratio);
-    for(i = 1; i < 5U; i ++)
+    for(i = 1; i < 4U; i ++)
     {
         if(ratio <= ratio_table[i])
         {
             float position = (ratio - ratio_table[i - 1]) /
                              (ratio_table[i] - ratio_table[i - 1]);
-            return (float)speed_table[i - 1] + position *
-                   (float)(speed_table[i] - speed_table[i - 1]);
+            wout = (float)wout_table[i - 1] + position *
+                   (float)(wout_table[i] - wout_table[i - 1]);
+            return wout / (1.0f + ratio);
         }
     }
-    return (float)speed_table[4];
+    return (float)wout_table[3] / (1.0f + ratio);
 }
 
 void control_vision_update (void)
@@ -633,6 +744,7 @@ void control_vision_update (void)
     filter_alpha = 1.0f - powf(1.0f - CTRL_FILTER_ALPHA,
                                (float)dt_ms / CTRL_FRAME_REF_MS);
     ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
+    ctrl_dev_kp_bind();          // V5.4.6: 按当前前瞻行算实际 Kd (idle 时也刷新, 方便 e 看值)
 
     if(CTRL_RUN != ctrl_state)
     {
@@ -647,6 +759,7 @@ void control_vision_update (void)
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
         ctrl_element_active_last = 0;
+        ctrl_element_hold_last   = 0;
         return;
     }
 
@@ -732,12 +845,15 @@ void control_vision_update (void)
     // 不改 dev / 不改 track_* 的观测值，只在控制这一侧用掉已经失效的合成中线。
     if(element_guidance.active)
     {
-        if(0 == ctrl_element_active_last)
-        {
-            ctrl_element_hold_ratio = ctrl_turn_ratio;              // 进入瞬间的转向就是保持值
-        }
         if(element_guidance.hold_valid)
         {
+            if(0 == ctrl_element_hold_last)
+            {
+                // V5.4.4 夜3: 只在"近端也白了"的那一刻采样保持值.
+                // 以前是元素一激活就采样, 而白区在离开口还有半米时就先出现在远行,
+                // 结果把出弯正在回正的转向提前冻死 -> 入十字就开始拐.
+                ctrl_element_hold_ratio = ctrl_turn_ratio;
+            }
             ctrl_turn_ratio += (ctrl_element_hold_ratio - ctrl_turn_ratio) * CTRL_ELEMENT_HOLD_ALPHA;
         }
         if(TRACK_PATH_LOST == path_state)
@@ -752,6 +868,7 @@ void control_vision_update (void)
         ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
     }
     ctrl_element_active_last = element_guidance.active;
+    ctrl_element_hold_last   = element_guidance.hold_valid;
 
     if(ctrl_speed_planner_enabled && (ctrl_base_f > 0.0f))
     {
@@ -957,7 +1074,8 @@ int8 control_get_steer_sign (void) { return ctrl_steer_sign; }
 
 void control_adjust_dev_kp (int16 dir)
 {
-    ctrl_dev_kp = ctrl_clampf(ctrl_dev_kp + dir * 0.0001f, 0.0f, 0.0200f);
+    ctrl_dev_kp_ref = ctrl_clampf(ctrl_dev_kp_ref + dir * 0.0001f, 0.0f, 0.0200f);
+    ctrl_dev_kp_bind();                                         // V5.4.6: g/h 改的是绑定参数, 不是裸增益
 }
 void control_adjust_trend_kp (int16 dir)
 {
@@ -971,7 +1089,8 @@ void control_adjust_ratio_slew (int16 dir)
 {
     ctrl_ratio_slew = ctrl_clampf(ctrl_ratio_slew + dir * 0.01f, 0.01f, 0.30f);
 }
-int16 control_get_dev_kp_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp * 10000.0f); }
+int16 control_get_dev_kp_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp_ref * 10000.0f); }   // V5.4.6: 返回可调的那个(REF_ROW 上的值)
+int16 control_get_dev_kp_eff_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp * 10000.0f); }
 int16 control_get_trend_kp_x10000 (void) { return ctrl_round_i16(ctrl_trend_kp * 10000.0f); }
 int16 control_get_trend_ff_x10000 (void) { return ctrl_round_i16(ctrl_trend_ff * 10000.0f); }
 int16 control_get_ratio_slew_milli (void) { return ctrl_round_i16(ctrl_ratio_slew * 1000.0f); }
@@ -989,6 +1108,8 @@ void control_toggle_auto_lookahead (void)
 {
     if(CTRL_RUN == ctrl_state) { return; }
     ctrl_auto_lookahead = (0 == ctrl_auto_lookahead) ? 1 : 0;
+    ctrl_la_band    = -1;                                      // V5.4.6: 重新推断档位
+    ctrl_la_confirm = 0;
     ctrl_last_la_change_ms = system_tick_ms - CTRL_LA_CHANGE_MIN_MS;
 }
 
@@ -1064,12 +1185,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run,ring_phase,ring_up,ring_exit,ring_gap,ring_open,ring_ogap,ring_oopen\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1085,6 +1206,10 @@ void control_log_dump (void)
                (unsigned)log->w_a_milli, (unsigned)log->w_fit,
                (unsigned)log->w_valid,
                (unsigned)log->el, (unsigned)log->open_rows,
-               (unsigned)log->open_pct, (unsigned)log->open_run);
+               (unsigned)log->open_pct, (unsigned)log->open_run,
+               (unsigned)log->ring_phase, (unsigned)log->ring_up,
+               (unsigned)log->ring_exit, (unsigned)log->ring_gap,
+               (unsigned)log->ring_open, (unsigned)log->ring_ogap,
+               (unsigned)log->ring_oopen);
     }
 }
