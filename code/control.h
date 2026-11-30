@@ -42,19 +42,22 @@
 #define CTRL_FRAME_DT_MAX_MS      (40U)
 #define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
 #define CTRL_LA_CHANGE_MIN_MS       (100U)      // V5.4.6: 自动前瞻每步最短间隔(配合下面每步最多 4 行)
-// V5.4.6: 曲率自适应前瞻 (`!`). 三档 + 滞回 + 每步限幅 + 变近要连续确认.
+// V5.4.6: 曲率自适应前瞻 (`!`). 三档 S0/S1/S2 + 滞回 + 每步限幅 + 换档要连续确认.
 //   判据是 track_debug_curv_d2 (三点二阶差分, 量纲 d2 ~= 9500/R(mm)):
-//     d2 <  MID-HYST  -> FAR(65) 直道/缓弯;  MID..NEAR -> MID(56);  > NEAR+HYST -> NEAR(47) 急弯/180
-//   行号小 = 看得远; 65 是 2026-11-29 实测"不画龙"的直道行, 47 是急弯行.
+//     |d2| <= S1-HYST -> S0 直道/缓弯(65 行);  S1..S2 -> S1 过渡(56 行);  |d2| > S2+HYST -> S2 急弯/180(47 行)
+//   ** 行号小 = 看得远 ** (技术文档 6 的实测行->距离表): 65 行 = 368 mm 是三档里最近的,
+//   47 行 = 484 mm 是最远的. 即 S0 = 看近(贴线), S2 = 看远(早拐) —— 行号大 = 近.
+//   2026-11-29 实测: 直道 65 行不画龙, 急弯 47 行提前量够 -> 数值一律不动, 只把名字与注释改对
+//   (原名 FAR/MID/NEAR 正好和距离相反, 见 docs/记录/20261130_复盘_提速与十字计划.md 2.4).
 //   换机位要连 ctrl_la_dist_tab[] 一起重算, 否则 Kd 绑定和这三档都会偏.
-#define CTRL_LA_ROW_FAR             (65U)
-#define CTRL_LA_ROW_MID             (56U)
-#define CTRL_LA_ROW_NEAR            (47U)
-#define CTRL_CURV_D2_MID            (6)         // 进中档阈值(px); 配 HYST 后 d2>8 进 MID, <4 退 FAR
-#define CTRL_CURV_D2_NEAR           (11)        // 进近档阈值(px); 配 HYST 后 d2>13 进 NEAR, <9 退 MID
+#define CTRL_LA_ROW_S0              (65U)       // 368 mm, 三档里最近(直道/缓弯)
+#define CTRL_LA_ROW_S1              (56U)       // 420 mm, 过渡
+#define CTRL_LA_ROW_S2              (47U)       // 484 mm, 三档里最远(急弯/180)
+#define CTRL_CURV_D2_S1             (6)         // 进 S1 阈值(px); 配 HYST 后 d2>8 进 S1, <4 退 S0
+#define CTRL_CURV_D2_S2             (11)        // 进 S2 阈值(px); 配 HYST 后 d2>13 进 S2, <9 退 S1
 #define CTRL_CURV_HYST              (2)         // 回退滞回(px)
 #define CTRL_LA_STEP_ROWS           (4U)        // 每次最多移动几行, 防 dev 台阶
-#define CTRL_LA_NEAR_CONFIRM        (2U)        // 变近(增益升高)需连续确认的次数
+#define CTRL_LA_STEP_CONFIRM        (2U)        // 档号变大(=行号变小=看得更远)需连续确认的次数; 方向该不该反过来见清单 D10
 #define CTRL_LIMIT_NONE             (0)
 #define CTRL_LIMIT_OUTER_WHEEL      (1)
 #define CTRL_LIMIT_RECOVERY         (2)

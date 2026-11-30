@@ -24,7 +24,7 @@ static uint32 ctrl_last_vision_ms = 0;
 static uint32 ctrl_frame_dt_ms = 20;
 static uint32 ctrl_last_la_change_ms = 0;
 static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
-static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=FAR 1=MID 2=NEAR, -1=未初始化
+static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=S0(最近) 1=S1 2=S2(最远), -1=未初始化
 static uint8 ctrl_la_confirm = 0;            // V5.4.6: 变近的连续确认计数
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static uint8 ctrl_ff_lut_enabled = CTRL_FF_LUT_DEFAULT;
@@ -629,7 +629,7 @@ static float ctrl_ratio_limited (float target, uint32 dt_ms)
 
 static void ctrl_auto_lookahead_update (uint32 now_ms)
 {
-    static const uint8 row_tab[3] = {CTRL_LA_ROW_FAR, CTRL_LA_ROW_MID, CTRL_LA_ROW_NEAR};
+    static const uint8 row_tab[3] = {CTRL_LA_ROW_S0, CTRL_LA_ROW_S1, CTRL_LA_ROW_S2};
     int8  old_band;
     int16 curv;
     int16 row;
@@ -643,8 +643,8 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
     // 刚打开 ! : 按当前行推断档位, 不要一上来就跳
     if(ctrl_la_band < 0)
     {
-        if(row <= (int16)(CTRL_LA_ROW_NEAR + 4U))      { ctrl_la_band = 2; }
-        else if(row <= (int16)(CTRL_LA_ROW_MID + 4U))  { ctrl_la_band = 1; }
+        if(row <= (int16)(CTRL_LA_ROW_S2 + 4U))      { ctrl_la_band = 2; }
+        else if(row <= (int16)(CTRL_LA_ROW_S1 + 4U))  { ctrl_la_band = 1; }
         else                                           { ctrl_la_band = 0; }
     }
 
@@ -657,20 +657,21 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
     old_band = ctrl_la_band;
     if(old_band < 2)
     {
-        if(curv > (int16)(CTRL_CURV_D2_NEAR + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
-        else if(curv > (int16)(CTRL_CURV_D2_MID + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
+        if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
+        else if(curv > (int16)(CTRL_CURV_D2_S1 + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
     }
     else
     {
-        if(curv < (int16)(CTRL_CURV_D2_MID - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
-        else if(curv < (int16)(CTRL_CURV_D2_NEAR - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+        if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
+        else if(curv < (int16)(CTRL_CURV_D2_S2 - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
     }
 
-    // 档号变大 = 行号变小 = 看得更近 = 增益升高: 要连续确认;
-    // 档号变小 = 看得更远 = 增益下降: 立即生效, 不必确认.
+    // 档号变大 = 行号变小 = **看得更远**(deff 降低, 转向变缓): 现在要连续确认;
+    // 档号变小 = 行号变大 = 看得更近(转向变急): 立即生效, 不必确认.
+    // 注: 若按"激进的方向才需确认"的说法, 这两条该互换 —— 那会改行为, 单列一条见待修改清单 D10.
     if(ctrl_la_band > old_band)
     {
-        if(++ ctrl_la_confirm < CTRL_LA_NEAR_CONFIRM) { ctrl_la_band = old_band; }
+        if(++ ctrl_la_confirm < CTRL_LA_STEP_CONFIRM) { ctrl_la_band = old_band; }
         else { ctrl_la_confirm = 0; }
     }
     else
