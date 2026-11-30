@@ -375,6 +375,21 @@ int core0_main(void)
                 control_toggle_auto_lookahead();
                 printf("autoLA=%u (RUN ignored)\r\n", (unsigned)control_get_auto_lookahead());
             }
+            else if(ch == '6')
+            {
+                control_toggle_speed_lookahead();
+                printf("speedLA=%u (RUN ignored)\r\n", (unsigned)control_get_speed_lookahead());
+            }
+            else if(ch == '>')
+            {
+                control_adjust_curv_ff(+1);
+                printf("curv_ff=%d x10000\r\n", (int)control_get_curv_ff_x10000());
+            }
+            else if(ch == '<')
+            {
+                control_adjust_curv_ff(-1);
+                printf("curv_ff=%d x10000\r\n", (int)control_get_curv_ff_x10000());
+            }
             else if(ch == '7')
             {
                 control_toggle_extended_speed();

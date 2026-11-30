@@ -25,6 +25,8 @@ static uint32 ctrl_frame_dt_ms = 20;
 static uint32 ctrl_last_la_change_ms = 0;
 static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
 static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=S0(最近) 1=S1 2=S2(最远), -1=未初始化
+static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: 曲率前馈增益(0=关)
+static uint8 ctrl_la_speed_en  = CTRL_LA_SPEED_EN_DEFAULT;    // V5.8: 随速基准前瞻开关
 static uint8 ctrl_la_confirm = 0;            // V5.4.6: 变近的连续确认计数
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static uint8 ctrl_ff_lut_enabled = CTRL_FF_LUT_DEFAULT;
@@ -140,6 +142,7 @@ typedef struct
     int16 cross_slope;          // 入口斜率, 单位 0.001 px/行(正 = 往右下)
     uint8 open_near;            // 张开行里落在近端的行数（以前没进日志，元素层进不去 OPEN 时查不到原因）
     uint8 w_resid;              // 实测宽相对"冻结 a"的合格行占比(%)，用来验 a=1390 到底对不对
+    int8  curv_d2;              // V5.8: 本帧曲率二阶差分(有符号, 钳 +-127), 用来标定曲率前馈
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -319,6 +322,8 @@ static void ctrl_log_write (void)
     ctrl_log[i].cross_slope   = track_cross_slope;
     ctrl_log[i].open_near     = track_open_near;
     ctrl_log[i].w_resid       = track_debug_w_resid;
+    ctrl_log[i].curv_d2       = (int8)((track_debug_curv_d2 > 127) ? 127 :
+                                       ((track_debug_curv_d2 < -127) ? -127 : track_debug_curv_d2));
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -646,6 +651,47 @@ static float ctrl_ratio_limited (float target, uint32 dt_ms)
     return ctrl_turn_ratio;
 }
 
+// V5.8: 曲率前馈项. 只在 d2 有效时给, 死区软过渡(|d2|<=DB 直接 0), 单项限幅.
+static float ctrl_curv_ff_term (void)
+{
+    int16 d2;
+    float v;
+
+    if(ctrl_absf(ctrl_curv_ff_gain) < 0.0001f) { return 0.0f; }
+    if(0 == track_debug_curv_ok)               { return 0.0f; }
+
+    d2 = track_debug_curv_d2;
+    if(d2 > (int16)CTRL_CURV_FF_DB)                { d2 = (int16)(d2 - (int16)CTRL_CURV_FF_DB); }
+    else if(d2 < (int16)(-(int16)CTRL_CURV_FF_DB)) { d2 = (int16)(d2 + (int16)CTRL_CURV_FF_DB); }
+    else                                           { return 0.0f; }
+
+    v = ctrl_curv_ff_gain * (float)d2;
+    return ctrl_clampf(v, -CTRL_CURV_FF_MAX, CTRL_CURV_FF_MAX);
+}
+
+// V5.8: 目标提前量 ~1.0 s 的基准前瞻行(28 cm 机位, 距离查 ctrl_la_dist_tab[]).
+//   行号大 = 近; 直线插值, base 超出 [14,32] 就夹住.
+static int16 ctrl_la_speed_row (int16 base)
+{
+    static const int16 base_tab[10] = {14, 16, 18, 20, 22, 24, 26, 28, 30, 32};
+    static const int16 row_tab[10]  = {88, 75, 67, 59, 50, 47, 43, 38, 35, 31};
+    uint8 i;
+
+    if(base <= base_tab[0]) { return row_tab[0]; }
+    if(base >= base_tab[9]) { return row_tab[9]; }
+    for(i = 1U; i < 10U; i ++)
+    {
+        if(base <= base_tab[i])
+        {
+            return (int16)((int16)row_tab[i - 1] +
+                   ((base - base_tab[i - 1]) * (int16)(row_tab[i] - row_tab[i - 1])) /
+                   (base_tab[i] - base_tab[i - 1]));
+        }
+    }
+    return row_tab[9];
+}
+
+
 static void ctrl_auto_lookahead_update (uint32 now_ms)
 {
     static const uint8 row_tab[3] = {CTRL_LA_ROW_S0, CTRL_LA_ROW_S1, CTRL_LA_ROW_S2};
@@ -654,51 +700,60 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
     int16 row;
     int16 target;
 
-    if(0 == ctrl_auto_lookahead) { return; }
+    if((0 == ctrl_auto_lookahead) && (0 == ctrl_la_speed_en)) { return; }
     if((now_ms - ctrl_last_la_change_ms) < CTRL_LA_CHANGE_MIN_MS) { return; }
 
     row = (int16)track_lookahead_row;
 
-    // 刚打开 ! : 按当前行推断档位, 不要一上来就跳
-    if(ctrl_la_band < 0)
+    // V5.8: 随速基准前瞻优先 —— 提速时必须守住"提前量(秒)", 曲率三档在高速段会失效
+    if(0 != ctrl_la_speed_en)
     {
-        if(row <= (int16)(CTRL_LA_ROW_S2 + 4U))      { ctrl_la_band = 2; }
-        else if(row <= (int16)(CTRL_LA_ROW_S1 + 4U))  { ctrl_la_band = 1; }
-        else                                           { ctrl_la_band = 0; }
-    }
-
-    // 曲率不可用(补线/白化/出画)时保持当前档, 不要跳回直道档
-    if(0 == track_debug_curv_ok) { return; }
-
-    curv = track_debug_curv_d2;
-    if(curv < 0) { curv = (int16)(-curv); }
-
-    old_band = ctrl_la_band;
-    if(old_band < 2)
-    {
-        if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
-        else if(curv > (int16)(CTRL_CURV_D2_S1 + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
+        target = ctrl_la_speed_row(ctrl_base_cmd);
     }
     else
     {
-        if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
-        else if(curv < (int16)(CTRL_CURV_D2_S2 - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+        // 刚打开 ! : 按当前行推断档位, 不要一上来就跳
+        if(ctrl_la_band < 0)
+        {
+            if(row <= (int16)(CTRL_LA_ROW_S2 + 4U))      { ctrl_la_band = 2; }
+            else if(row <= (int16)(CTRL_LA_ROW_S1 + 4U))  { ctrl_la_band = 1; }
+            else                                           { ctrl_la_band = 0; }
+        }
+
+        // 曲率不可用(补线/白化/出画)时保持当前档, 不要跳回直道档
+        if(0 == track_debug_curv_ok) { return; }
+
+        curv = track_debug_curv_d2;
+        if(curv < 0) { curv = (int16)(-curv); }
+
+        old_band = ctrl_la_band;
+        if(old_band < 2)
+        {
+            if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
+            else if(curv > (int16)(CTRL_CURV_D2_S1 + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
+        }
+        else
+        {
+            if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
+            else if(curv < (int16)(CTRL_CURV_D2_S2 - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+        }
+
+        // 档号变大 = 行号变小 = **看得更远**(deff 降低, 转向变缓): 现在要连续确认;
+        // 档号变小 = 行号变大 = 看得更近(转向变急): 立即生效, 不必确认.
+        // 注: 若按"激进的方向才需确认"的说法, 这两条该互换 —— 那会改行为, 单列一条见待修改清单 D10.
+        if(ctrl_la_band > old_band)
+        {
+            if(++ ctrl_la_confirm < CTRL_LA_STEP_CONFIRM) { ctrl_la_band = old_band; }
+            else { ctrl_la_confirm = 0; }
+        }
+        else
+        {
+            ctrl_la_confirm = 0;
+        }
+
+        target = (int16)row_tab[(uint8)ctrl_la_band];
     }
 
-    // 档号变大 = 行号变小 = **看得更远**(deff 降低, 转向变缓): 现在要连续确认;
-    // 档号变小 = 行号变大 = 看得更近(转向变急): 立即生效, 不必确认.
-    // 注: 若按"激进的方向才需确认"的说法, 这两条该互换 —— 那会改行为, 单列一条见待修改清单 D10.
-    if(ctrl_la_band > old_band)
-    {
-        if(++ ctrl_la_confirm < CTRL_LA_STEP_CONFIRM) { ctrl_la_band = old_band; }
-        else { ctrl_la_confirm = 0; }
-    }
-    else
-    {
-        ctrl_la_confirm = 0;
-    }
-
-    target = (int16)row_tab[(uint8)ctrl_la_band];
     if(target < row)
     {
         row -= (int16)CTRL_LA_STEP_ROWS;
@@ -801,7 +856,8 @@ void control_vision_update (void)
             ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
             target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
-                            ctrl_trend_ff * (float)track_trend) * ctrl_steer_sign;
+                            ctrl_trend_ff * (float)track_trend +
+                            ctrl_curv_ff_term()) * ctrl_steer_sign;
             ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
@@ -1134,6 +1190,22 @@ void control_toggle_auto_lookahead (void)
 }
 
 uint8 control_get_auto_lookahead (void) { return ctrl_auto_lookahead; }
+void control_adjust_curv_ff (int16 dir)
+{
+    ctrl_curv_ff_gain += (float)dir * CTRL_CURV_FF_GAIN_STEP;
+    ctrl_curv_ff_gain = ctrl_clampf(ctrl_curv_ff_gain, -CTRL_CURV_FF_GAIN_MAX, CTRL_CURV_FF_GAIN_MAX);
+}
+int16 control_get_curv_ff_x10000 (void) { return ctrl_round_i16(ctrl_curv_ff_gain * 10000.0f); }
+
+void control_toggle_speed_lookahead (void)
+{
+    if(CTRL_RUN == ctrl_state) { return; }
+    ctrl_la_speed_en = (0 == ctrl_la_speed_en) ? 1 : 0;
+    ctrl_la_band    = -1;
+    ctrl_la_confirm = 0;
+    ctrl_last_la_change_ms = system_tick_ms - CTRL_LA_CHANGE_MIN_MS;
+}
+uint8 control_get_speed_lookahead (void) { return ctrl_la_speed_en; }
 uint8 control_get_limit_reason (void) { return ctrl_limit_reason; }
 uint32 control_get_frame_dt_ms (void) { return ctrl_frame_dt_ms; }
 
@@ -1205,12 +1277,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run,ring_phase,ring_up,ring_exit,ring_gap,ring_open,ring_ogap,ring_oopen,cross,cross_gap_lo,cross_gap_len,cross_slope,open_near,w_resid\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run,ring_phase,ring_up,ring_exit,ring_gap,ring_open,ring_ogap,ring_oopen,cross,cross_gap_lo,cross_gap_len,cross_slope,open_near,w_resid,curv_d2\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%d\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1233,6 +1305,7 @@ void control_log_dump (void)
                (unsigned)log->ring_oopen,
                (unsigned)log->cross, (unsigned)log->cross_gap_lo,
                (unsigned)log->cross_gap_len, (int)log->cross_slope,
-               (unsigned)log->open_near, (unsigned)log->w_resid);
+               (unsigned)log->open_near, (unsigned)log->w_resid,
+               (int)log->curv_d2);
     }
 }

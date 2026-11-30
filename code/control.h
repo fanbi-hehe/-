@@ -58,6 +58,21 @@
 #define CTRL_CURV_HYST              (2)         // 回退滞回(px)
 #define CTRL_LA_STEP_ROWS           (4U)        // 每次最多移动几行, 防 dev 台阶
 #define CTRL_LA_STEP_CONFIRM        (2U)        // 档号变大(=行号变小=看得更远)需连续确认的次数; 方向该不该反过来见清单 D10
+
+// V5.8: 曲率前馈 —— 弯里的转向比由几何给, dev 只做残差修正.
+//   现状只有 P: ratio = kd*dev + (kt+kff)*trend. 要产生 0.18 的转向比就得先有
+//   0.18/0.00217 = 83 px 的偏置, 而半车道在 469 mm 处只有约 65 px -> 急弯只能骑到边上撑转向.
+//   d2 量纲 d2 ~= 9500/R(mm); 这台车 ratio ~= 76/R(mm) => kc 物理估算 0.008.
+//   kc 的符号和数值必须实车标定: `>`/`<` 各 +-0.002, 不用重编译. 0 = 关(= 当前行为).
+#define CTRL_CURV_FF_GAIN_DEFAULT   (0.0f)      // ratio / 每单位 d2
+#define CTRL_CURV_FF_GAIN_STEP      (0.002f)
+#define CTRL_CURV_FF_GAIN_MAX       (0.020f)
+#define CTRL_CURV_FF_DB             (5)         // 死区(px): |d2| <= 此值不给前馈(直道 d2 噪声 0~4)
+#define CTRL_CURV_FF_MAX            (0.20f)     // 前馈单项上限(ratio)
+// V5.8: 随速基准前瞻 (`6`). 1 = 基准行按 base 查表, 目标提前量恒 ~1.0 s; 0 = 用曲率三档.
+//   为什么需要: base 30(0.60 m/s) 配 420 mm 只有 0.70 s -> 直道发散(2026-11-30 实测打转).
+//   基准表: 20 -> 59 行(400 mm), 24 -> 47(484), 28 -> 38(568), 30 -> 35(596).
+#define CTRL_LA_SPEED_EN_DEFAULT    (0U)
 #define CTRL_LIMIT_NONE             (0)
 #define CTRL_LIMIT_OUTER_WHEEL      (1)
 #define CTRL_LIMIT_RECOVERY         (2)
@@ -143,6 +158,10 @@ void  control_adjust_ratio_slew(int16 dir);
 void  control_adjust_lookahead(int16 dir);
 void  control_toggle_auto_lookahead(void);
 uint8 control_get_auto_lookahead(void);
+void  control_adjust_curv_ff(int16 dir);
+int16 control_get_curv_ff_x10000(void);
+void  control_toggle_speed_lookahead(void);
+uint8 control_get_speed_lookahead(void);
 void  control_toggle_extended_speed(void);
 uint8 control_get_extended_speed(void);
 int16 control_get_speed_limit(void);

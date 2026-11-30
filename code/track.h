@@ -30,7 +30,7 @@
 #define TRACK_LOOKAHEAD_ROW     (59)                    // V5.4.4: 28cm 机位. 40 是 20cm 机位下实车验证过的标定行;
                                                         //   2026-11-29 直道实拍拟合 a=1390 / v_vp=-26.9, 按"预瞄行模型宽度不变"
                                                         //   换算 y' = -27 + 1.223*(y+30) => 59. 预瞄行的像素偏差/半宽/增益全不变.
-#define TRACK_LOOKAHEAD_MIN     (40)                    // 动态前瞻行的下限
+#define TRACK_LOOKAHEAD_MIN     (30)                    // 动态前瞻行的下限; V5.8: 40->30, 否则随速表(base 28/30)会被夹住
 #define TRACK_LOOKAHEAD_MAX     (119)                    // 动态前瞻行的上限
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
 #define TRACK_MAX_WIDTH         (150)                   // 宽于此宽度视为无效宽道, 不参与半宽估计
