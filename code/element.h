@@ -64,6 +64,10 @@
 // 因此这里只有 base_scale 和 hold_valid 两个执行量。
 #define ELEMENT_OPEN_BASE_SCALE     (85U)       // OPEN 阶段基础速度百分比
 #define ELEMENT_RING_BASE_SCALE     (78U)       // RING 阶段基础速度百分比
+#define ELEMENT_CROSS_BASE_SCALE    (95U)       // V5.7: 十字穿越阶段基础速度百分比
+                                                //   十字是“直着穿过去”, 路径由 track.c 的 Hermite
+                                                //   主动给出, 不需要旧 OPEN 的 85% 保守值。
+                                                //   但第一次上车先留 5% 余量, 验证路径连续后再改 100。
 #define ELEMENT_NONE_BASE_SCALE     (100U)
 
 typedef struct

@@ -132,6 +132,14 @@ typedef struct
     uint8 ring_open;            // V5.4.5: 岛侧开口连到底(=1, 车已到环岛口)
     uint8 ring_ogap;            // V5.4.5: 出口侧(外沿)开口长度
     uint8 ring_oopen;           // V5.4.5: 出口侧开口连到底(=1, 底部白区, 不算出口)
+    // V5.7: 十字（主动重建）—— 6 B
+    //   cross: bit0-1 phase | bit2-3 type | bit4 出口锚点成立 | bit5 本帧写了元素路径
+    uint8 cross;
+    uint8 cross_gap_lo;         // 口部下沿行号(255 = 本帧没看到)
+    uint8 cross_gap_len;        // 开口长度(行)
+    int16 cross_slope;          // 入口斜率, 单位 0.001 px/行(正 = 往右下)
+    uint8 open_near;            // 张开行里落在近端的行数（以前没进日志，元素层进不去 OPEN 时查不到原因）
+    uint8 w_resid;              // 实测宽相对"冻结 a"的合格行占比(%)，用来验 a=1390 到底对不对
 } ctrl_log_struct;
 
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
@@ -300,6 +308,17 @@ static void ctrl_log_write (void)
     }
     ctrl_log[i].ring_gap  = (track_ring_dir >= 0) ? track_ring_gap_len_r  : track_ring_gap_len_l;
     ctrl_log[i].ring_open = (track_ring_dir >= 0) ? track_ring_gap_open_r : track_ring_gap_open_l;
+
+    // V5.7: 十字
+    ctrl_log[i].cross = (uint8)((track_cross_phase & 0x03U) |
+                                ((track_cross_type & 0x03U) << 2) |
+                                ((255U != track_cross_exit_row) ? 0x10U : 0x00U) |
+                                ((track_cross_path_rows > 0U)   ? 0x20U : 0x00U));
+    ctrl_log[i].cross_gap_lo  = track_cross_gap_lo;
+    ctrl_log[i].cross_gap_len = track_cross_gap_len;
+    ctrl_log[i].cross_slope   = track_cross_slope;
+    ctrl_log[i].open_near     = track_open_near;
+    ctrl_log[i].w_resid       = track_debug_w_resid;
 
     ctrl_log_index = (uint16)((ctrl_log_index + 1U) % CTRL_LOG_SIZE);
     if(ctrl_log_total < CTRL_LOG_SIZE) { ctrl_log_total ++; }
@@ -1186,12 +1205,12 @@ void control_log_dump (void)
     uint16 i;
     uint16 start = (ctrl_log_total < CTRL_LOG_SIZE) ? 0 : ctrl_log_index;
 
-    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run,ring_phase,ring_up,ring_exit,ring_gap,ring_open,ring_ogap,ring_oopen\r\n");
+    printf("t_ms,dev,trend,turn_milli,base_out_x10,target_l_x10,target_r_x10,speed_l_x10,speed_r_x10,raw_l,raw_r,duty_l,duty_r,hold_ms,path_state,confidence,white_rows,fault,limit_reason,lookahead_row,frame_dt_ms,dev_raw,ratio_raw,w_est,la_src,w_a,w_fit,w_valid,el,open_rows,open_pct,open_run,ring_phase,ring_up,ring_exit,ring_gap,ring_open,ring_ogap,ring_oopen,cross,cross_gap_lo,cross_gap_len,cross_slope,open_near,w_resid\r\n");
     for(i = 0; i < ctrl_log_total; i ++)
     {
         uint16 p = (uint16)((start + i) % CTRL_LOG_SIZE);
         ctrl_log_struct *log = &ctrl_log[p];
-        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+        printf("%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u\r\n",
                (unsigned long)log->t_ms,
                (int)log->dev, (int)log->trend, (int)log->turn_milli,
                (int)log->base_out_x10, (int)log->target_l_x10, (int)log->target_r_x10,
@@ -1211,6 +1230,9 @@ void control_log_dump (void)
                (unsigned)log->ring_phase, (unsigned)log->ring_up,
                (unsigned)log->ring_exit, (unsigned)log->ring_gap,
                (unsigned)log->ring_open, (unsigned)log->ring_ogap,
-               (unsigned)log->ring_oopen);
+               (unsigned)log->ring_oopen,
+               (unsigned)log->cross, (unsigned)log->cross_gap_lo,
+               (unsigned)log->cross_gap_len, (int)log->cross_slope,
+               (unsigned)log->open_near, (unsigned)log->w_resid);
     }
 }

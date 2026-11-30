@@ -124,6 +124,37 @@ void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
         return;
     }
 
+    // V5.7: 十字状态机(track_cross_phase)接管时, 元素层直接让位。
+    //   不再按开口量判 OPEN/RING, 也不再按 250 ms 把十字归档成 RING
+    //   —— 11-29 实测 cross_28cm_1 能连开 62 帧(1.24 s), 远超前 RING 门槛, 十字必然被判成环岛。
+    //   标签固定记 CROSS, 速度用 ELEMENT_CROSS_BASE_SCALE, 转向完全交给 track.c 规划的穿越路径。
+    if(TRACK_CROSS_NONE != track_cross_phase)
+    {
+        el_state        = ELEMENT_STATE_NONE;
+        el_type         = ELEMENT_TYPE_CROSS;
+        el_pending      = 0;
+        el_side_votes   = 0;
+        el_last_exit_ms = now_ms;                               // 退出后走正常冷却, 防出口余波重触发
+        if(0 != running)
+        {
+            element_guidance.active     = 1;
+            element_guidance.state      = ELEMENT_STATE_OPEN;
+            element_guidance.type       = ELEMENT_TYPE_CROSS;
+            element_guidance.dir        = 0;
+            element_guidance.base_scale = ELEMENT_CROSS_BASE_SCALE;
+        }
+        else
+        {
+            element_guidance.active     = 0;
+            element_guidance.state      = ELEMENT_STATE_NONE;
+            element_guidance.type       = ELEMENT_TYPE_NONE;
+            element_guidance.dir        = 0;
+            element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
+        }
+        element_guidance.hold_valid = 0;
+        return;
+    }
+
     if(ELEMENT_STATE_NONE == el_state)
     {
         if(0 == present)

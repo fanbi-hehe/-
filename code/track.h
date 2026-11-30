@@ -199,6 +199,62 @@ void  track_ring_adjust_row_shift(int16 dir);
 int16 track_ring_get_row_shift(void);
 void  track_set_running(uint8 running);
 
+//====================================================2e. V5.7 十字（主动重建）======================================
+// 与 2c 的开口"观测"不同, 这里做的是判决 + 路径生成:
+//   1) 逐行把 band 内的行分成三类:
+//        OK   双边实测, 两边都没贴边, 宽度 <= 模型 125%
+//        OPEN 对称张开: 两边都没贴边但超宽 / 两边都贴边 / 整行全白
+//        其他 单边贴边(弯道) 或 断线(反光/阴影) —— 都不算开口
+//      单边贴边不算开口, 是十字和"急弯/180"的唯一分界: 弯道只有一边出画面.
+//   2) 从近端往远端扫, 取最低的一段连续 OPEN = 十字口. 下沿 = 下拐点, 上沿 = 上拐点.
+//   3) 入口 6 行拟合斜率, 出口 3 行拟合斜率, 中间用三次 Hermite 连接(位置+切线连续);
+//      出口不可见时按入口斜率延伸, 并把横向偏移限幅在 TRACK_CROSS_MAX_DRIFT 内.
+// 为什么不再按"开口持续多久"分类: 11-29 实测 cross_28cm_1 有 62 帧(1.24 s)撑过 250 ms 门槛,
+//   于是整个十字被归成 RING, base 被压到 78%, 而且 hold_valid 恒 0 —— 分类只改了标签和速度,
+//   路径仍然由 track_fill_open_mid() 的 1 行斜率线性外推给出, 这才是"有些场景能跑、有些跑不了"的原因.
+#define TRACK_CROSS_ENABLE          (1)         // 0 = 完全回到 V5.4.6 行为(只留 open_* 观测)
+#define TRACK_CROSS_ROW_LO          (34)        // band 下界(远, 约 610 mm)
+#define TRACK_CROSS_ROW_HI          (88)        // band 上界(近, 模型宽 160 px); 再近是满幅白, 判不了宽度
+#define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
+#define TRACK_CROSS_GAP_MIN         (5)         // 最短开口行数
+#define TRACK_CROSS_GAP_NEAR_ROW    (40)        // 口部下沿要低到这一行(约 580 mm)才算"车已到跟前"
+#define TRACK_CROSS_OK_BELOW_MIN    (4)         // 入口侧至少连续这么多行 OK 才允许接管
+#define TRACK_CROSS_CONFIRM_FRAMES  (2)         // 进 APPROACH 的连续确认帧数
+#define TRACK_CROSS_CLEAR_FRAMES    (4)         // 开口连续消失这么多帧 => 出口
+#define TRACK_CROSS_BLEND_FRAMES    (3)         // 退出时与新基础中线融合的帧数
+#define TRACK_CROSS_MAX_MS          (2500U)     // 单次接管总时长上限
+#define TRACK_CROSS_FIT_ROWS        (6)         // 入口斜率拟合行数(近->远)
+#define TRACK_CROSS_EXIT_FIT_ROWS   (3)         // 出口斜率拟合行数
+#define TRACK_CROSS_SLOPE_LIMIT     (4000)      // 入口/出口斜率限幅, 单位 0.001 px/行(即 ±4 px/行)
+#define TRACK_CROSS_MAX_DRIFT       (70)        // 虚拟出口相对入口的最大横向偏移(px)
+#define TRACK_CROSS_OBLIQUE_SLOPE   (2000)      // |斜率| >= 此值(0.001 px/行, 即 2 px/行) 记斜入
+#define TRACK_CROSS_OBLIQUE_OFFSET  (20)        // 出口中心与入口延长线偏差 >= 此值 记斜入
+
+typedef enum
+{
+    TRACK_CROSS_NONE = 0,       // 0 普通循迹
+    TRACK_CROSS_APPROACH,       // 1 已看到十字口, 等确认
+    TRACK_CROSS_RUN,            // 2 正在按规划的穿越路径走
+    TRACK_CROSS_EXIT            // 3 出口已出现, 融合回基础中线
+} track_cross_phase_enum;
+
+typedef enum
+{
+    TRACK_CROSS_TYPE_NONE = 0,
+    TRACK_CROSS_TYPE_STRAIGHT,  // 正入
+    TRACK_CROSS_TYPE_OBLIQUE    // 斜入(入口有斜率, 或出口中心明显偏离入口延长线)
+} track_cross_type_enum;
+
+extern uint8 track_cross_phase;         // TRACK_CROSS_xxx
+extern uint8 track_cross_type;          // TRACK_CROSS_TYPE_xxx
+extern uint8 track_cross_gap_lo;        // 口部下沿行号(255 = 本帧没看到)
+extern uint8 track_cross_gap_len;       // 开口长度(行)
+extern uint8 track_cross_exit_row;      // 本帧出口锚点行号(255 = 用的虚拟出口)
+extern int16 track_cross_slope;         // 本帧入口斜率, 单位 0.001 px/行(正 = 往右下)
+extern uint8 track_cross_path_rows;     // 本帧被元素路径覆盖的行数(0 = 没接管)
+extern uint8 track_debug_w_resid;       // 实测宽相对"冻结 a"的合格行占比(%), 用来验 a=1390
+void  track_cross_reset(void);
+
 // V5.4.4: 用上一帧的开口量反过来闸住 a 的学习.
 // 2026-11-29 实测: 十字 6 帧自由拟合出 a=1729~2029(比标定值高 2%~19%), w_fit 却有 61~89 ——
 // 因为 a 是从本帧中位数拟合来的, 整帧一起变宽时它会把"变宽"吸收成"a 变大了", 闸门拦不住.
@@ -232,7 +288,10 @@ typedef enum
     TRACK_MID_BOTH_MEASURED,
     TRACK_MID_SINGLE_ESTIMATED,
     TRACK_MID_EXTRAPOLATED,
-    TRACK_MID_WHITEOUT
+    TRACK_MID_WHITEOUT,
+    TRACK_MID_ELEMENT          // V5.7: 元素层规划的穿越路径(十字). 不是实测, 但有几何依据.
+                               //   和 SINGLE_ESTIMATED 的区别: 那个是"补出来的", 这个是"算出来的".
+                               //   控制层可以信(不会触发 HOLD/LOST), 但宽度模型/曲率/单边跟随都不采信.
 } track_mid_src_enum;
 
 typedef enum
