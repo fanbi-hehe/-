@@ -2092,23 +2092,45 @@ void track_cross_reset (void)
 // 备注信息     四个条件: 实测存在 / 两边都不贴边 / 宽度没超过模型 125% / 在 ROI 内.
 //              和 track_cross_cls[] 的 OK 是同一套判据(只是这里可以查 band 外的行).
 //-------------------------------------------------------------------------------------------------------------------
-static uint8 track_cross_row_ok (int16 y)
+static uint8 track_cross_row_class (int16 y)
 {
     int16  span;
     uint16 w_model;
     uint16 w;
+    uint8  l_clip;
+    uint8  r_clip;
 
-    if((y < (int16)TRACK_ROI_TOP) || (y >= (int16)TRACK_H))       { return 0; }
-    if(0 == track_edge_valid[y])                                 { return 0; }
-    if((track_left[y] <= 1) || (track_right[y] >= (TRACK_W - 2))) { return 0; }
+    if((y < (int16)TRACK_ROI_TOP) || (y >= (int16)TRACK_H))       { return (uint8)TRACK_CROSS_CLS_OTHER; }
+    if(TRACK_MID_WHITEOUT == track_mid_src[y])                   { return (uint8)TRACK_CROSS_CLS_OPEN; }
+    if(0 == track_edge_valid[y])                                 { return (uint8)TRACK_CROSS_CLS_OTHER; }
+
+    l_clip = (uint8)(track_left[y] <= 1);
+    r_clip = (uint8)(track_right[y] >= (TRACK_W - 2));
+    w      = (uint16)(track_right[y] - track_left[y]);
 
     span = (int16)(y - (int16)TRACK_W_VVP);
     if(span < TRACK_W_SPAN_MIN) { span = (int16)TRACK_W_SPAN_MIN; }
     w_model = (uint16)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
-    if(0 == w_model) { return 0; }
+    if(0 == w_model) { w_model = 1U; }
 
-    w = (uint16)(track_right[y] - track_left[y]);
-    return (uint8)(((uint32)w * 100U) < ((uint32)w_model * (uint16)TRACK_OPEN_WIDE_PCT));
+    if((0 == l_clip) && (0 == r_clip))
+    {
+        return (uint8)(((uint32)w * 100U >= (uint32)w_model * (uint16)TRACK_OPEN_WIDE_PCT)
+                       ? TRACK_CROSS_CLS_OPEN : TRACK_CROSS_CLS_OK);
+    }
+    if((0 != l_clip) && (0 != r_clip))
+    {
+        return (uint8)TRACK_CROSS_CLS_OPEN;                     // 两边都贴边: 对称张开
+    }
+
+    // 单边贴边: 只有"宽到 150% 以上"才算张开(丁字路口/横向支路), 否则按弯道处理.
+    return (uint8)(((uint32)w * 100U >= (uint32)w_model * (uint16)TRACK_CROSS_SINGLE_OPEN_PCT)
+                   ? TRACK_CROSS_CLS_OPEN : TRACK_CROSS_CLS_OTHER);
+}
+
+static uint8 track_cross_row_ok (int16 y)
+{
+    return (uint8)((uint8)TRACK_CROSS_CLS_OK == track_cross_row_class(y));
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -2215,33 +2237,7 @@ static void track_cross_scan (void)
 
     for(y = (int16)TRACK_CROSS_ROW_LO; y <= (int16)TRACK_CROSS_ROW_HI; y ++)
     {
-        uint8 cls = (uint8)TRACK_CROSS_CLS_OTHER;
-
-        if(TRACK_MID_WHITEOUT == track_mid_src[y])
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OPEN;              // 整行全白
-        }
-        else if(track_cross_row_ok(y))
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OK;
-        }
-        else if(0 == track_edge_valid[y])
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OTHER;             // 断线: 反光/阴影, 不算开口
-        }
-        else if((track_left[y] <= 1) && (track_right[y] >= (TRACK_W - 2)))
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OPEN;              // 两边都贴边: 对称张开
-        }
-        else if((track_left[y] <= 1) || (track_right[y] >= (TRACK_W - 2)))
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OTHER;             // 单边贴边 = 弯道, 不算开口
-        }
-        else
-        {
-            cls = (uint8)TRACK_CROSS_CLS_OPEN;              // 两边都没贴边但超宽
-        }
-        track_cross_cls[y] = cls;
+        track_cross_cls[y] = track_cross_row_class(y);
     }
 
     // 从近端往远端找第一段够长的连续 OPEN
@@ -2280,11 +2276,14 @@ static void track_cross_scan (void)
     track_cross_gap_hi  = found_hi;
     track_cross_gap_len = found_len;
 
-    // 口部下方连续 OK 行数: 判断"车还在外面", 不是已经压到口上了
-    for(y = (int16)found_lo + 1; y <= (int16)TRACK_CROSS_TRUST_ROW_HI; y ++)
+    // 口部下方 OK 行数: 判断"车还在外面", 不是已经压到口上了.
+    // V5.7.1: 改成"窗口内计数"而不是"要求连续" —— 路口里偶尔插一行反光/贴边就把连续段清零,
+    //   实测 data/1130,v57 里 ok_below 因此长期为 0, 状态机起不来.
+    for(y = (int16)found_lo + 1;
+        (y <= (int16)found_lo + (int16)TRACK_CROSS_OK_BELOW_SPAN) &&
+        (y <= (int16)TRACK_CROSS_TRUST_ROW_HI); y ++)
     {
         if(track_cross_row_ok(y)) { ok_below ++; }
-        else                      { break; }
     }
     track_cross_ok_below = ok_below;
 

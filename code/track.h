@@ -218,7 +218,15 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
 #define TRACK_CROSS_GAP_MIN         (5)         // 最短开口行数
 #define TRACK_CROSS_GAP_NEAR_ROW    (40)        // 口部下沿要低到这一行(约 580 mm)才算"车已到跟前"
-#define TRACK_CROSS_OK_BELOW_MIN    (4)         // 入口侧至少连续这么多行 OK 才允许接管
+#define TRACK_CROSS_OK_BELOW_MIN    (4)         // 入口侧至少这么多行 OK 才允许接管(在 8 行窗口内计, 不要求连续)
+#define TRACK_CROSS_OK_BELOW_SPAN   (8)         // 入口侧 OK 行统计窗口(行)
+#define TRACK_CROSS_SINGLE_OPEN_PCT (150)       // 单边贴边的行: 实测宽 >= 模型 150% 才算张开
+                                                //   2026-11-30 夜补: 原判据"单边贴边一律不算开口"把丁字路口/横向支路
+                                                //   整个排除掉了 —— 实测 data/1130,v57 里十字口只往左张开,
+                                                //   左边线贴边、右边线实测, 于是每一行都被判成"弯道",
+                                                //   连续 OPEN 段被切成 5~7 行, 状态机永远起不来.
+                                                //   弯道贴边时宽度只比模型多几 px(边线刚出画面), 到不了 150%,
+                                                //   所以这一条仍然把弯道挡在外面.
 #define TRACK_CROSS_CONFIRM_FRAMES  (2)         // 进 APPROACH 的连续确认帧数
 #define TRACK_CROSS_CLEAR_FRAMES    (4)         // 开口连续消失这么多帧 => 出口
 #define TRACK_CROSS_BLEND_FRAMES    (3)         // 退出时与新基础中线融合的帧数
