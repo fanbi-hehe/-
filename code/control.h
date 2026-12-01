@@ -68,6 +68,7 @@
 //   保守档: T=1.0 s, D=70 px -> base 20 完全不变, base 26/30 在 R<520/600 mm 的弯里
 //   自动退回等效 base R/20. 想让弯里更快, 只有压 T 或放宽 D 两条路, 两条都要曲率前馈兜底.
 #define CTRL_LINK_T_S               (1.00f)     // 目标提前量(秒); 压小=弯里更快但转向更晚
+#define CTRL_LA_SPEED_MM_PER_BASE   (20.0f)     // 1 base = 0.02 m/s = 20 mm/s
 #define CTRL_LINK_DEV_ALLOW_PX      (70.0f)     // 弯里允许的 dev 上限(px); 画面硬顶是 94
 #define CTRL_CAM_F_PX               (140.0f)    // 实测焦距(px)
 #define CTRL_CURV_D2_TO_R           (9500.0f)   // d2 ≈ 9500/R(mm), 需随赛道标定
