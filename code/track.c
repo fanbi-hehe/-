@@ -2475,8 +2475,34 @@ static uint8 track_cross_build (void)
         rows ++;
     }
 
+    // V5.7.4: 从入口锚点继续往近端(画面下沿)延伸同一条直线.
+    //   控制器只读一行(默认第 59 行), 而开口常常整个落在它上方; 白区盖住哪一行,
+    //   哪一行就必须有"画的路", 否则那一行还是 WHITEOUT, dev 只能走"丢了就归零"的兜底.
+    //   延伸用入口斜率(单位 0.001 px/行), 累计器里保留小数, 不会因为取整变成死直线.
+    {
+        int32 acc = 0;
+
+        prev = (int16)track_mid_fixed[track_cross_y_entry];
+        for(y = (int16)(track_cross_y_entry + 1); y < (int16)TRACK_H; y ++)
+        {
+            acc += (int32)track_cross_slope_entry;
+            x = (int16)((int32)track_cross_x_entry +
+                        ((acc >= 0) ? ((acc + 500) / 1000) : ((acc - 500) / 1000)));
+            if(x < 1)                        { x = 1; }
+            if(x > (int16)(TRACK_W - 2))     { x = (int16)(TRACK_W - 2); }
+            if((x - prev) >  TRACK_MID_STEP) { x = (int16)(prev + TRACK_MID_STEP); }
+            if((x - prev) < -TRACK_MID_STEP) { x = (int16)(prev - TRACK_MID_STEP); }
+            prev = x;
+
+            track_mid_fixed[y]       = (uint8)x;
+            track_mid_src[y]         = TRACK_MID_ELEMENT;
+            track_cross_last_path[y] = x;
+            rows ++;
+        }
+    }
+
     track_cross_last_lo    = (uint8)track_cross_y_exit;
-    track_cross_last_hi    = (uint8)track_cross_y_entry;
+    track_cross_last_hi    = (uint8)(TRACK_H - 1);
     track_cross_last_valid = (uint8)((rows > 0U) ? 1U : 0U);
     track_cross_path_rows  = rows;
     return (uint8)((rows > 0U) ? 1U : 0U);
@@ -2508,9 +2534,14 @@ static void track_cross_process (void)
         return;
     }
 
+    // V5.7.4: 进 RUN 的条件 = "脚下的路是好的, 前面的路张开了":
+    //   开口够长 + 入口锚点成立 + 近端这一帧还没有张开(open_near == 0, 说明车还在口外)
+    //   + 宽度模型这帧有支撑(w_fit). 11-30/12-01 两份日志里, 这个组合只在十字接近段出现
+    //   (896 帧里只有 2 段: 35 帧和 55 帧), 弯道不会满足.
     seen = (uint8)((track_cross_gap_len   >= (uint8)TRACK_CROSS_GAP_MIN) &&
-                   (track_cross_gap_lo    >= (uint8)TRACK_CROSS_GAP_NEAR_ROW) &&
-                   (0 != track_cross_entry_ok));
+                   (0 != track_cross_entry_ok) &&
+                   (0 == track_open_near) &&
+                   (track_debug_w_fit >= (uint8)TRACK_CROSS_FIT_MIN));
 
     switch(track_cross_phase)
     {
@@ -2548,8 +2579,8 @@ static void track_cross_process (void)
         {
             uint8 y;
 
-            // 本帧几何没成立(口部闭合 / 入口锚点被满幅白吃掉): 先用上一帧路径顶 4 帧.
-            // 不能一帧抖动就把车交回基础中线 —— 开口里基础中线是线性外推, 比这里更差.
+            // 本帧没有可信几何(白区已经把入口锚点吃掉): 把上一帧画的路原样铺回去.
+            // 只要"路口还开着"就继续铺 —— 白区盖住哪一行, 哪一行就得有路, 不能一帧没锚点就交回基础中线.
             if(0 != track_cross_last_valid)
             {
                 for(y = track_cross_last_lo; y <= track_cross_last_hi; y ++)
@@ -2560,7 +2591,16 @@ static void track_cross_process (void)
                 track_cross_path_rows =
                     (uint8)((int16)track_cross_last_hi - (int16)track_cross_last_lo + 1);
             }
-            if(track_cross_clear < 255U) { track_cross_clear ++; }
+        }
+
+        // 退出条件改成看"路口还开不开", 不再看"这一帧有没有锚点"
+        if(track_open_rows >= (uint8)TRACK_CROSS_KEEP_ROWS)
+        {
+            track_cross_clear = 0;
+        }
+        else if(track_cross_clear < 255U)
+        {
+            track_cross_clear ++;
         }
 
         if((track_cross_clear >= (uint8)TRACK_CROSS_CLEAR_FRAMES) ||
