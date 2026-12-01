@@ -35,6 +35,7 @@
 
 #include "zf_common_headfile.h"
 #include "code/track_view.h"
+#include "code/link_wifi.h"
 #pragma section all "cpu1_dsram"
 view_request_t view_request;                // display mailbox: CPU0 writes, this core reads
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU1的RAM中
@@ -56,9 +57,18 @@ void core1_main(void)
     // 此处编写用户代码 例如外设初始化代码等
     cpu_wait_event_ready();
     track_view_cpu1_init();                 // take the mailbox baseline before rendering
+
+#if LINK_WIFI_ENABLE
+    link_wifi_cpu1_init();                  // WiFi debug link (SPI3) lives on this core
+#endif
+
     while (TRUE)
     {
         track_view_cpu1_task();                 // video display: render frames published by CPU0
+
+#if LINK_WIFI_ENABLE
+        link_wifi_cpu1_task();                  // WiFi: oscilloscope + image, CPU0 never blocks
+#endif
     }
 }
 #pragma section all restore

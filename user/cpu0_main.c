@@ -202,18 +202,6 @@ int core0_main(void)
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
     printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=frame 7=ext 8=ff 9=plan Z=log\r\n");
 
-#if LINK_WIFI_ENABLE
-    link_wifi_init();
-    if(link_wifi_ready())
-    {
-        printf("wifi: link up\r\n");
-    }
-    else
-    {
-        printf("wifi: link fail (check module / ssid / pc ip)\r\n");
-    }
-#endif
-
     while (TRUE)
     {
         // Legacy comment omitted after encoding cleanup.
@@ -647,10 +635,6 @@ int core0_main(void)
             control_vision_update();
             live_stream_tick();
 
-#if LINK_WIFI_ENABLE
-            link_wifi_publish();
-#endif
-
 #if TRACK_VIEW_ON_CPU1
             track_view_publish_frame(vision_frame, vision_fps);
 #else
@@ -671,6 +655,19 @@ int core0_main(void)
             vision_last_tick = system_tick_ms;
             vision_fps       = vision_frame_acc * 2;
             vision_frame_acc = 0;
+
+#if LINK_WIFI_ENABLE
+            {
+                // CPU1 owns the WiFi link; CPU0 only reports its state once, after 2 s.
+                static uint8 wifi_reported = 0;
+                if((0 == wifi_reported) && (system_tick_ms >= 2000U))
+                {
+                    wifi_reported = 1;
+                    printf("wifi: %s (CPU1)\r\n",
+                           link_wifi_ready() ? "link up" : "link fail");
+                }
+            }
+#endif
 
 #if VISION_UART_DEBUG
             printf("m=%u st=%u thr=%u dev=%d nrm=%d cmd=%d base=%d out=%d steer=%d spd=%d/%d fps=%u t=%d\r\n",

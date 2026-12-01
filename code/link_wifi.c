@@ -1,7 +1,12 @@
 /*********************************************************************************************************************
 * link_wifi.c
 * Debug link: Seekfree high-speed WIFI SPI module + Seekfree Assistant (PC).
-* See link_wifi.h for wiring / enable steps. Default OFF (LINK_WIFI_ENABLE = 0).
+* Runs on CPU1 together with the display. See link_wifi.h for enable steps.
+*
+* Why CPU1: the image buffer lives in CPU0 DSPR, but CPU1 already reads it over
+* SRI for every rendered frame, so the WiFi link adds no new copy and no CPU0
+* stall (the old CPU0 version blocked the vision loop for 7~9 ms per image).
+* Buffers below are placed in cpu1_dsram.
 *
 * Oscilloscope channel map:
 *   0 dev          1 trend        2 turn_milli   3 base_out
@@ -14,18 +19,22 @@
 #include "code/track.h"
 #include "code/control.h"
 #include "code/element.h"
+#include "code/track_view.h"
 
 #if LINK_WIFI_ENABLE
 
+#pragma section all "cpu1_dsram"
 static uint8  link_ready_flag = 0;
 static uint8  link_div        = 0;
 static uint32 link_frames     = 0;
+static uint32 link_seen_seq   = 0;
 static float  link_osc[LINK_WIFI_OSC_CH];
 
 static seekfree_assistant_camera_struct       link_cam;
 static seekfree_assistant_oscilloscope_struct link_oscope;
+#pragma section all restore
 
-void link_wifi_init (void)
+void link_wifi_cpu1_init (void)
 {
     uint8 ret;
 
@@ -33,7 +42,7 @@ void link_wifi_init (void)
     link_div        = 0;
     link_frames     = 0;
 
-    // module reset + version + join wifi (blocks ~110 ms, and longer on failure)
+    // module reset + version + join wifi (blocks ~110 ms, longer on failure)
     ret = wifi_spi_init(LINK_WIFI_SSID, LINK_WIFI_PASS);
     if(0 != ret)
     {
@@ -57,15 +66,25 @@ void link_wifi_init (void)
 
     seekfree_assistant_oscilloscope_config(&link_oscope, LINK_WIFI_OSC_CH, link_osc);
 
+    link_seen_seq   = view_request.seq;     // adopt the current mailbox baseline
     link_ready_flag = 1;
 }
 
-void link_wifi_publish (void)
+void link_wifi_cpu1_task (void)
 {
+    uint32 seq;
+
     if(0 == link_ready_flag)
     {
         return;
     }
+
+    seq = view_request.seq;
+    if(seq == link_seen_seq)
+    {
+        return;                             // no new vision frame
+    }
+    link_seen_seq = seq;
 
     link_osc[0]  = (float)track_dev;
     link_osc[1]  = (float)track_trend;
@@ -84,10 +103,10 @@ void link_wifi_publish (void)
     link_osc[14] = (float)control_get_speed_r();
     link_osc[15] = (float)control_get_frame_dt_ms();
 
-    // ~64 B + header, cheap; send every frame
+    // ~76 B per frame: cheap, send every vision frame
     seekfree_assistant_oscilloscope_send(&link_oscope);
 
-    // image is 22.6 KB: send at a lower rate, never from the 20 ms ISR
+    // image is 22.6 KB: send at a lower rate
     if(++ link_div >= LINK_WIFI_FRAME_DIV)
     {
         link_div = 0;
@@ -108,10 +127,9 @@ uint32 link_wifi_frames (void)
 
 #else
 
-// keep the translation unit non-empty when the link is disabled
-void link_wifi_init (void)    { }
-void link_wifi_publish (void) { }
-uint8 link_wifi_ready (void)  { return 0; }
-uint32 link_wifi_frames (void) { return 0; }
+void link_wifi_cpu1_init (void) { }
+void link_wifi_cpu1_task (void) { }
+uint8 link_wifi_ready (void)    { return 0; }
+uint32 link_wifi_frames (void)  { return 0; }
 
 #endif
