@@ -145,7 +145,18 @@ typedef struct
     int8  curv_d2;              // V5.8: 本帧曲率二阶差分(有符号, 钳 +-127), 用来标定曲率前馈
 } ctrl_log_struct;
 
+/* V5.7.3: CPU0 DSPR(72 KB)放不下 448 x 72 B = 31.5 KB 的日志缓冲了。
+ * 2026-12-01 链接报 ltc E112: 304 section(s) / 57K 无处安放 —— CPU0 侧已经贴着上限
+ * (camera 22 KB + 日志 31.5 KB + 栈/CSA 14 KB)。
+ * 日志只在按 Z 时读一次, 每帧只写 72 B, 挪到 CPU1 DSPR(120 KB)代价可以忽略;
+ * CPU0 通过 SRI 写跨核 DSPR, 用法与 cpu0_main.c 里 frame_dump_image 完全相同。 */
+#if defined(__TASKING__)
+#pragma section all "cpu1_dsram"
+#endif
 static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
+#if defined(__TASKING__)
+#pragma section all restore
+#endif
 static uint16 ctrl_log_index = 0;
 static uint16 ctrl_log_total = 0;
 static int16  ctrl_ratio_raw_milli = 0;   // V5.4.2: 限幅前目标比例
