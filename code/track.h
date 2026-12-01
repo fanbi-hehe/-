@@ -35,6 +35,12 @@
 #define TRACK_MIN_WIDTH         (25)                    // 窄于此宽度视为丢线/窄道
 #define TRACK_MAX_WIDTH         (150)                   // 宽于此宽度视为无效宽道, 不参与半宽估计
 #define TRACK_MAX_RUNS          (8)                     // 每行最多保存的白段数
+#define TRACK_RUN_MERGE_GAP     (8)                     // V5.7.2: 两段白之间暗缝 <= 这个宽度就并成一段(px)
+                                                        //   赛道是白板拼的, 接缝/胶带/一道阴影会切出几像素的暗带.
+                                                        //   一旦被切开, 同一块路面就变成两段, track_edges() 只挑
+                                                        //   "包含上一行中点"的那一段 —— 中线锁在小段上, 小段贴边后
+                                                        //   track_complete() 又按"边 + 半宽"补, 目标被推出去半宽(59 px),
+                                                        //   控制器跟着打死方向. 2026-11-30 夜那次右打就是这么来的.
 #define TRACK_BREAK_TOL         (30)                    // 与上一行白段重叠小于 -30 像素判为断线
 #define TRACK_SLOPE_LIMIT       (3)                     // 单行边线斜率限幅, 防止断线外推跑飞
 #define TRACK_LOST_ROWS         (5)                     // 前瞻行以下有效行少于此数判为丢线
@@ -217,7 +223,11 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_ROW_HI          (88)        // band 上界(近, 模型宽 160 px); 再近是满幅白, 判不了宽度
 #define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
 #define TRACK_CROSS_GAP_MIN         (5)         // 最短开口行数
-#define TRACK_CROSS_GAP_NEAR_ROW    (40)        // 口部下沿要低到这一行(约 580 mm)才算"车已到跟前"
+#define TRACK_CROSS_GAP_NEAR_ROW    (28)        // 口部下沿要低到这一行才算"车已到跟前"(28 = band 下界, 等于不限制)
+                                                //   V5.7.2: 原来是 40. 2026-11-30 夜实测: 路口变宽的那几行
+                                                //   一直落在 28~58 的远半区, gap_lo 到不了 40, 状态机永远不点火.
+                                                //   "车还在外面"这道关由 track_cross_ok_below(近端还要有 OK 行)来把,
+                                                //   不需要再加一道行号门槛.
 #define TRACK_CROSS_OK_BELOW_MIN    (4)         // 入口侧至少这么多行 OK 才允许接管(在 8 行窗口内计, 不要求连续)
 #define TRACK_CROSS_OK_BELOW_SPAN   (8)         // 入口侧 OK 行统计窗口(行)
 #define TRACK_CROSS_SINGLE_OPEN_PCT (150)       // 单边贴边的行: 实测宽 >= 模型 150% 才算张开

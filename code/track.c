@@ -259,6 +259,8 @@ static uint8 track_row_runs (const uint8 *row, uint8 thr)
 {
     uint8 x = 0;
     uint8 n = 0;
+    uint8 i;
+    uint8 m = 0;
 
     while(x < TRACK_W)
     {
@@ -270,7 +272,25 @@ static uint8 track_row_runs (const uint8 *row, uint8 thr)
         n ++;
         if(n >= TRACK_MAX_RUNS)                     { break; }
     }
-    return n;
+
+    // V5.7.2: 把"被很窄的暗缝切开"的白段并回一段.
+    //   见 track.h 里 TRACK_RUN_MERGE_GAP 的说明: 不合并的话, 一块路面会被接缝切成两段,
+    //   中线锁在小段上, 再经单边补线放大成半个路宽的偏置.
+    for(i = 1; i < n; i ++)
+    {
+        if((uint8)((uint8)(track_run_st[i] - track_run_en[m]) <= (uint8)(TRACK_RUN_MERGE_GAP + 1)))
+        {
+            track_run_en[m] = track_run_en[i];
+        }
+        else
+        {
+            m ++;
+            track_run_st[m] = track_run_st[i];
+            track_run_en[m] = track_run_en[i];
+        }
+    }
+
+    return (uint8)((0U == n) ? 0U : (uint8)(m + 1U));
 }
 
 //-------------------------------------------------------------------------------------------------------------------
