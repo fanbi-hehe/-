@@ -121,7 +121,7 @@ PWM 17 kHz、占空满量程 10000、编码器 512 线 × 1 倍频、死区 0（
 
 ```
 znc2-baseline/            ← 本基线（唯一开发副本）
-├── code/                 感知 track.c / 决策 control.c / 元素 element.c / 执行 motor_encoder.c / 显示 track_view.c
+├── code/                 感知 track.c / 决策 control.c / 元素 element.c / 执行 motor_encoder.c / 显示 track_view.c / 调试 link_wifi.c（WiFi 图传+示波器，默认关）
 ├── user/                 cpu0_main.c / cpu1_main.c / isr.c / isr_config.h
 ├── libraries/            逐飞 TC264 开源库（GBK）
 ├── docs/

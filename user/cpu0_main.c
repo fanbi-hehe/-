@@ -38,6 +38,7 @@
 #include "code/track_view.h"
 #include "code/control.h"
 #include "code/element.h"
+#include "code/link_wifi.h"
 #include "IfxStm.h"
 #pragma section all "cpu0_dsram"
 // Legacy comment omitted after encoding cleanup.
@@ -200,6 +201,18 @@ int core0_main(void)
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
     printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=frame 7=ext 8=ff 9=plan Z=log\r\n");
+
+#if LINK_WIFI_ENABLE
+    link_wifi_init();
+    if(link_wifi_ready())
+    {
+        printf("wifi: link up\r\n");
+    }
+    else
+    {
+        printf("wifi: link fail (check module / ssid / pc ip)\r\n");
+    }
+#endif
 
     while (TRUE)
     {
@@ -633,6 +646,10 @@ int core0_main(void)
             }
             control_vision_update();
             live_stream_tick();
+
+#if LINK_WIFI_ENABLE
+            link_wifi_publish();
+#endif
 
 #if TRACK_VIEW_ON_CPU1
             track_view_publish_frame(vision_frame, vision_fps);
