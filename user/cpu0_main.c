@@ -80,6 +80,13 @@ static uint32 vision_track_us = 0;
 static uint32 vision_track_us_max = 0;
 static uint32 vision_backlog_events = 0;      // V5.4.2: 处理完一帧时又已有新帧等待的次数
 
+// V5.9.2: 实时状态流 (`#` 开/关). 每 LIVE_STREAM_DIV 帧打一行关键列, 供无线串口实时看 + 落盘.
+//   CSV 格式: S,t_ms,dev,turn_milli,base_out_x10,lookahead_row,limit_reason,path_state,d2
+//   约 35 B/行; DIV=2 (25 Hz) 约 0.9 kB/s, 占 115200 的 8%; DIV=1 (50 Hz) 约 1.8 kB/s.
+#define LIVE_STREAM_DIV     (2U)
+static uint8 live_stream_on  = 0;
+static uint8 live_stream_div = 0;
+
 static uint32 vision_ticks_to_us(uint32 ticks)
 {
     return (uint32)((float)ticks * 1000000.0f / IfxStm_getFrequency(&MODULE_STM0));
@@ -139,6 +146,24 @@ static void frame_dump_request (void)
     debug_send_buffer(frame_dump_image, MT9V03X_IMAGE_SIZE);
     printf("\r\nSUM %08lX\r\nEND\r\n", (unsigned long)sum);
 }
+
+// V5.9.2: 每 LIVE_STREAM_DIV 帧输出一行实时状态.
+static void live_stream_tick (void)
+{
+    if(0 == live_stream_on) { return; }
+    if(++ live_stream_div < LIVE_STREAM_DIV) { return; }
+    live_stream_div = 0;
+    printf("S,%lu,%d,%d,%d,%u,%u,%u,%d\r\n",
+           (unsigned long)system_tick_ms,
+           (int)track_dev,
+           (int)control_get_turn_milli(),
+           (int)control_get_base_out(),
+           (unsigned)track_lookahead_row,
+           (unsigned)control_get_limit_reason(),
+           (unsigned)track_path_state,
+           (int)track_debug_curv_d2);
+}
+
 
 int core0_main(void)
 {
@@ -406,8 +431,15 @@ int core0_main(void)
             else if(ch == '9')
             {
                 control_toggle_speed_planner();
-  printf("curv_link=%u (限速+前瞻+前馈)\r\n", (unsigned)control_get_speed_planner());
+                printf("curv_link=%u (limit+LA+ff)\r\n", (unsigned)control_get_speed_planner());
             }
+            else if(ch == '#')
+            {
+                live_stream_on  = (0 == live_stream_on) ? 1 : 0;
+                live_stream_div = 0;
+                printf("live=%u div=%u\r\n", (unsigned)live_stream_on, (unsigned)LIVE_STREAM_DIV);
+            }
+
             else if(ch == '4')
             {
                 frame_dump_request();
@@ -600,6 +632,7 @@ int core0_main(void)
                 vision_track_us_max = vision_track_us;
             }
             control_vision_update();
+            live_stream_tick();
 
 #if TRACK_VIEW_ON_CPU1
             track_view_publish_frame(vision_frame, vision_fps);
