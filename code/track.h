@@ -218,7 +218,7 @@ void  track_set_running(uint8 running);
 // 为什么不再按"开口持续多久"分类: 11-29 实测 cross_28cm_1 有 62 帧(1.24 s)撑过 250 ms 门槛,
 //   于是整个十字被归成 RING, base 被压到 78%, 而且 hold_valid 恒 0 —— 分类只改了标签和速度,
 //   路径仍然由 track_fill_open_mid() 的 1 行斜率线性外推给出, 这才是"有些场景能跑、有些跑不了"的原因.
-#define TRACK_CROSS_ENABLE          (1)         // 0 = 完全回到 V5.4.6 行为(只留 open_* 观测)
+#define TRACK_CROSS_ENABLE          (0)         // 0 = 完全回到 V5.4.6 行为(只留 open_* 观测)
 #define TRACK_CROSS_ROW_LO          (34)        // band 下界(远, 约 610 mm)
 #define TRACK_CROSS_ROW_HI          (88)        // band 上界(近, 模型宽 160 px); 再近是满幅白, 判不了宽度
 #define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
