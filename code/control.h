@@ -72,6 +72,8 @@
 #define CTRL_LINK_DEV_ALLOW_PX      (70.0f)     // 弯里允许的 dev 上限(px); 画面硬顶是 94
 #define CTRL_CAM_F_PX               (140.0f)    // 实测焦距(px)
 #define CTRL_CURV_D2_TO_R           (9500.0f)   // d2 ≈ 9500/R(mm), 需随赛道标定
+#define CTRL_LINK_CAP_TAU_MS        (100.0f)    // |d2| 滤波时间常数; 单帧尖峰不许直接砍速度
+#define CTRL_LINK_CAP_STEP          (2.0f)      // cap 每帧最多变 2 base (约 100 base/s)
 
 
 // V5.8: 曲率前馈 —— 弯里的转向比由几何给, dev 只做残差修正.

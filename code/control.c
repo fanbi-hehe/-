@@ -26,6 +26,26 @@ static uint32 ctrl_last_la_change_ms = 0;
 static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
 static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=S0(最近) 1=S1 2=S2(最远), -1=未初始化
 static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: 曲率前馈增益(0=关)
+static float ctrl_curv_abs_f      = 0.0f;      // V5.9.3: 滤波后的 |d2| (单帧尖峰被摊平)
+static float ctrl_link_cap_base_f = 1.0e6f;    // V5.9.3: 斜坡后的限速 base (1e6 = 不限)
+
+// V5.9.3: |d2| 一阶滤波. 实测 |d2| 中位 8、p90 20、max 80 —— 直接拿单帧值算限速,
+//   一个坏帧就会把 base 从 20 砍到 6~12, 车身一顿. tau=100 ms: 单帧 80 只把 8 拉到 22,
+//   真弯(持续 25) 三~四帧就跟上.
+static void ctrl_curv_abs_update (uint32 dt_ms)
+{
+    float alpha = (float)dt_ms / CTRL_LINK_CAP_TAU_MS;
+    int16 d2;
+
+    if(alpha < 0.05f) { alpha = 0.05f; }
+    if(alpha > 1.00f) { alpha = 1.00f; }
+
+    if(0 == track_debug_curv_ok) { return; }        // 不可用时保持上一次的值
+
+    d2 = track_debug_curv_d2;
+    if(d2 < 0) { d2 = (int16)(-d2); }
+    ctrl_curv_abs_f += alpha * ((float)d2 - ctrl_curv_abs_f);
+}
 static uint8 ctrl_la_speed_en  = CTRL_LA_SPEED_EN_DEFAULT;    // V5.8: 随速基准前瞻开关
 static uint8 ctrl_la_confirm = 0;            // V5.4.6: 变近的连续确认计数
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
@@ -693,18 +713,19 @@ static float ctrl_ratio_limited (float target, uint32 dt_ms)
 // V5.8: 曲率前馈项. 只在 d2 有效时给, 死区软过渡(|d2|<=DB 直接 0), 单项限幅.
 static float ctrl_curv_ff_term (void)
 {
-    int16 d2;
+    float mag;
     float v;
 
     if(ctrl_absf(ctrl_curv_ff_gain) < 0.0001f) { return 0.0f; }
     if(0 == track_debug_curv_ok)               { return 0.0f; }
 
-    d2 = track_debug_curv_d2;
-    if(d2 > (int16)CTRL_CURV_FF_DB)                { d2 = (int16)(d2 - (int16)CTRL_CURV_FF_DB); }
-    else if(d2 < (int16)(-(int16)CTRL_CURV_FF_DB)) { d2 = (int16)(d2 + (int16)CTRL_CURV_FF_DB); }
-    else                                           { return 0.0f; }
+    // V5.9.3: 幅值用滤波值(抗尖峰), 方向取原始 d2 的符号
+    mag = ctrl_curv_abs_f;
+    if(mag <= (float)CTRL_CURV_FF_DB) { return 0.0f; }
+    mag -= (float)CTRL_CURV_FF_DB;
 
-    v = ctrl_curv_ff_gain * (float)d2;
+    v = ctrl_curv_ff_gain * mag;
+    if(track_debug_curv_d2 < 0) { v = -v; }
     return ctrl_clampf(v, -CTRL_CURV_FF_MAX, CTRL_CURV_FF_MAX);
 }
 
@@ -823,22 +844,42 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
 // V5.9: 曲率 -> 允许的 base(供 `9` 用). 曲率不可用/直道时返回一个很大的值(等于不限).
 //   为什么不再按 ratio 判弯: 一旦开曲率前馈, ratio 里就混进了 kc·d2 的大项,
 //   ratio 不再代表曲率; 而 d2 是直接观测, 不受控制输出影响.
-static float ctrl_link_speed_cap_base (void)
+// V5.9.3: 曲率 -> 允许的 base 的目标值(不斜坡). 直道/曲率不可用返回 1e6(不限).
+static float ctrl_link_cap_target (void)
 {
     float R;
     float v_cap;
-    int16 d2;
 
-    if(0 == track_debug_curv_ok) { return 1.0e6f; }
+    if(0 == track_debug_curv_ok)                     { return 1.0e6f; }
+    if(ctrl_curv_abs_f <= (float)CTRL_CURV_FF_DB)    { return 1.0e6f; }
 
-    d2 = track_debug_curv_d2;
-    if(d2 < 0) { d2 = (int16)(-d2); }
-    if(d2 <= (int16)CTRL_CURV_FF_DB) { return 1.0e6f; }     // 直道: 不限速
+    R     = CTRL_CURV_D2_TO_R / ctrl_curv_abs_f;                                   // mm
+    v_cap = (2.0f * CTRL_LINK_DEV_ALLOW_PX * R) / (CTRL_CAM_F_PX * CTRL_LINK_T_S);  // mm/s
+    return v_cap / CTRL_LA_SPEED_MM_PER_BASE;
+}
 
-    R     = CTRL_CURV_D2_TO_R / (float)d2;                                        // mm
-    v_cap = (2.0f * CTRL_LINK_DEV_ALLOW_PX * R) / (CTRL_CAM_F_PX * CTRL_LINK_T_S); // mm/s
+// V5.9.3: 每帧把 cap 朝目标挪一步(每帧 <= CTRL_LINK_CAP_STEP), 让限速是"收进来/放出去"
+//   而不是"踩一脚刹车". 每帧只调一次, 且早于限速块和前瞻块.
+static void ctrl_link_cap_update (void)
+{
+    float target = ctrl_link_cap_target();
 
-    return v_cap / CTRL_LA_SPEED_MM_PER_BASE;               // 换算成 base 单位
+    if(target < ctrl_link_cap_base_f)
+    {
+        ctrl_link_cap_base_f -= CTRL_LINK_CAP_STEP;
+        if(ctrl_link_cap_base_f < target) { ctrl_link_cap_base_f = target; }
+    }
+    else if(target > ctrl_link_cap_base_f)
+    {
+        ctrl_link_cap_base_f += CTRL_LINK_CAP_STEP;
+        if(ctrl_link_cap_base_f > target) { ctrl_link_cap_base_f = target; }
+    }
+}
+
+// 读当前(已斜坡)的限速值; 纯函数, 没有副作用.
+static float ctrl_link_speed_cap_base (void)
+{
+    return ctrl_link_cap_base_f;
 }
 
 void control_vision_update (void)
@@ -862,6 +903,8 @@ void control_vision_update (void)
                                (float)dt_ms / CTRL_FRAME_REF_MS);
     ctrl_plan_limit_reason = CTRL_LIMIT_NONE;
     ctrl_dev_kp_bind();          // V5.4.6: 按当前前瞻行算实际 Kd (idle 时也刷新, 方便 e 看值)
+    ctrl_curv_abs_update(dt_ms);
+    ctrl_link_cap_update();
 
     if(CTRL_RUN != ctrl_state)
     {
