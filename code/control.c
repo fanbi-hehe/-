@@ -44,6 +44,9 @@ static float ctrl_target_l_f = 0.0f;
 static float ctrl_target_r_f = 0.0f;
 static uint8 ctrl_last_path_state = TRACK_PATH_LOST;
 
+// V5.9: 前向声明 —— ctrl_auto_lookahead_update() 比它的定义先用到
+static float ctrl_link_speed_cap_base (void);
+
 static float ctrl_kp_cmd = CTRL_SPEED_KP;
 static float ctrl_ki_cmd = CTRL_SPEED_KI;
 static float ctrl_ff_cmd = CTRL_SPEED_FF;
@@ -622,8 +625,33 @@ void control_calibrate (void)
 //   距离表 = docs/技术文档.md 第6节的实测行->距离, 经 y' = -27 + 1.223(y+30) 换到 28 cm 机位
 //   (见 docs/调试文档.md 3.6). **换机位必须重算这两张表**.
 //-------------------------------------------------------------------------------------------------------------------
-static const uint8  ctrl_la_row_tab[9]  = {40, 45, 50, 55, 60, 65, 70, 75, 80};
-static const uint16 ctrl_la_dist_tab[9] = {546, 500, 461, 426, 395, 368, 343, 322, 301};
+// V5.9: 表扩到 28..88 行 (698..272 mm). 40 行以上(>546 mm)与 80 行以下(<301 mm)
+//   都是按 20 cm 机位标定表经 y'=-27+1.223(y+30) 外推的, 误差约 ±2 行.
+static const uint8  ctrl_la_row_tab[14]  = {28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 88};
+static const uint16 ctrl_la_dist_tab[14] = {698, 640, 588, 546, 500, 461, 426, 395, 368, 343, 322, 301, 283, 272};
+
+// V5.9: 反解 距离(mm) -> 行号. 表按行号递增、距离递减, 段内线性插值.
+static uint8 ctrl_la_row_from_mm (float mm)
+{
+    uint8 i;
+    float d0, d1, pos;
+
+    if(mm >= (float)ctrl_la_dist_tab[0])  { return ctrl_la_row_tab[0]; }
+    if(mm <= (float)ctrl_la_dist_tab[13]) { return ctrl_la_row_tab[13]; }
+    for(i = 1U; i < 14U; i ++)
+    {
+        if(mm >= (float)ctrl_la_dist_tab[i])
+        {
+            d0 = (float)ctrl_la_dist_tab[i - 1];
+            d1 = (float)ctrl_la_dist_tab[i];
+            pos = (d0 - mm) / (d0 - d1);
+            return (uint8)((float)ctrl_la_row_tab[i - 1] +
+                           pos * (float)((int16)ctrl_la_row_tab[i] - (int16)ctrl_la_row_tab[i - 1]));
+        }
+    }
+    return ctrl_la_row_tab[13];
+}
+
 
 static float ctrl_la_distance_mm (uint8 row)
 {
@@ -631,7 +659,7 @@ static float ctrl_la_distance_mm (uint8 row)
     float pos;
 
     if(row <= ctrl_la_row_tab[0]) { return (float)ctrl_la_dist_tab[0]; }
-    for(i = 1; i < 9U; i ++)
+    for(i = 1; i < 14U; i ++)
     {
         if(row <= ctrl_la_row_tab[i])
         {
@@ -641,7 +669,7 @@ static float ctrl_la_distance_mm (uint8 row)
                    pos * (float)((int16)ctrl_la_dist_tab[i] - (int16)ctrl_la_dist_tab[i - 1]);
         }
     }
-    return (float)ctrl_la_dist_tab[8];
+    return (float)ctrl_la_dist_tab[13];
 }
 
 static void ctrl_dev_kp_bind (void)
@@ -711,13 +739,21 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
     int16 row;
     int16 target;
 
-    if((0 == ctrl_auto_lookahead) && (0 == ctrl_la_speed_en)) { return; }
+    if((0 == ctrl_auto_lookahead) && (0 == ctrl_la_speed_en) &&
+       (0 == ctrl_speed_planner_enabled)) { return; }
     if((now_ms - ctrl_last_la_change_ms) < CTRL_LA_CHANGE_MIN_MS) { return; }
 
     row = (int16)track_lookahead_row;
 
-    // V5.8: 随速基准前瞻优先 —— 提速时必须守住"提前量(秒)", 曲率三档在高速段会失效
-    if(0 != ctrl_la_speed_en)
+    // V5.9: 曲率联动优先 —— 前瞻跟着**限速后的实际车速**走, L = v_eff·T
+    if(0 != ctrl_speed_planner_enabled)
+    {
+        float cap   = ctrl_link_speed_cap_base();
+        float v_eff = (float)ctrl_base_cmd;
+        if(v_eff > cap) { v_eff = cap; }
+        target = (int16)ctrl_la_row_from_mm(v_eff * CTRL_LA_SPEED_MM_PER_BASE * CTRL_LINK_T_S);
+    }
+    else if(0 != ctrl_la_speed_en)
     {
         target = ctrl_la_speed_row(ctrl_base_cmd);
     }
@@ -784,30 +820,25 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
     }
 }
 
-static float ctrl_curve_speed_limit (float ratio)
+// V5.9: 曲率 -> 允许的 base(供 `9` 用). 曲率不可用/直道时返回一个很大的值(等于不限).
+//   为什么不再按 ratio 判弯: 一旦开曲率前馈, ratio 里就混进了 kc·d2 的大项,
+//   ratio 不再代表曲率; 而 d2 是直接观测, 不受控制输出影响.
+static float ctrl_link_speed_cap_base (void)
 {
-    // V5.4.6: 表改成'允许的外轮速度 W_out', 返回 W_out/(1+|ratio|), 不再直接给 base.
-    //   V5.4.5 那版把 base 当限速, 于是直道上 0.05~0.12 的常态 |ratio|(偏置造成)
-    //   就被当成弯道: 2026-11-29 实测 263/400 帧 base_out<=22.4, base=30 根本跑不出来.
-    //   现在 W_out 在 |ratio|<=0.10 保持 30(0.60 m/s), 0.20 以后回到 24;
-    //   即 ratio>=0.20 时与 V5.4.4 的 24/(1+|ratio|) 逐点相等(满舵 18.46), 弯道行为不变.
-    static const float ratio_table[4] = {0.0f, 0.10f, 0.20f, 0.30f};
-    static const uint16 wout_table[4] = {30, 30, 24, 24};
-    float wout;
-    uint8 i;
-    ratio = ctrl_absf(ratio);
-    for(i = 1; i < 4U; i ++)
-    {
-        if(ratio <= ratio_table[i])
-        {
-            float position = (ratio - ratio_table[i - 1]) /
-                             (ratio_table[i] - ratio_table[i - 1]);
-            wout = (float)wout_table[i - 1] + position *
-                   (float)(wout_table[i] - wout_table[i - 1]);
-            return wout / (1.0f + ratio);
-        }
-    }
-    return (float)wout_table[3] / (1.0f + ratio);
+    float R;
+    float v_cap;
+    int16 d2;
+
+    if(0 == track_debug_curv_ok) { return 1.0e6f; }
+
+    d2 = track_debug_curv_d2;
+    if(d2 < 0) { d2 = (int16)(-d2); }
+    if(d2 <= (int16)CTRL_CURV_FF_DB) { return 1.0e6f; }     // 直道: 不限速
+
+    R     = CTRL_CURV_D2_TO_R / (float)d2;                                        // mm
+    v_cap = (2.0f * CTRL_LINK_DEV_ALLOW_PX * R) / (CTRL_CAM_F_PX * CTRL_LINK_T_S); // mm/s
+
+    return v_cap / CTRL_LA_SPEED_MM_PER_BASE;               // 换算成 base 单位
 }
 
 void control_vision_update (void)
@@ -959,8 +990,8 @@ void control_vision_update (void)
 
     if(ctrl_speed_planner_enabled && (ctrl_base_f > 0.0f))
     {
-        float curve_limit = ctrl_curve_speed_limit(ctrl_turn_ratio);
-        if(ctrl_base_f > curve_limit)
+        float curve_limit = ctrl_link_speed_cap_base();
+        if(ctrl_base_f > curve_limit)                    // V5.9: 曲率联动限速
         {
             ctrl_base_f = curve_limit;
             ctrl_plan_limit_reason = CTRL_LIMIT_CURVE;
@@ -1153,6 +1184,9 @@ void control_toggle_speed_planner (void)
 {
     if(CTRL_RUN == ctrl_state) { return; }
     ctrl_speed_planner_enabled = (0 == ctrl_speed_planner_enabled) ? 1 : 0;
+    ctrl_la_band    = -1;                                      // V5.9: 换调度源, 档位重推
+    ctrl_la_confirm = 0;
+    ctrl_last_la_change_ms = system_tick_ms - CTRL_LA_CHANGE_MIN_MS;
 }
 uint8 control_get_speed_planner (void) { return ctrl_speed_planner_enabled; }
 

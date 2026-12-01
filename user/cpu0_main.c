@@ -406,7 +406,7 @@ int core0_main(void)
             else if(ch == '9')
             {
                 control_toggle_speed_planner();
-                printf("speed_planner=%u\r\n", (unsigned)control_get_speed_planner());
+  printf("curv_link=%u (限速+前瞻+前馈)\r\n", (unsigned)control_get_speed_planner());
             }
             else if(ch == '4')
             {
