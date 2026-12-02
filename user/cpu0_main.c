@@ -610,6 +610,16 @@ int core0_main(void)
                        (int)track_dev, (int)track_trend,
                        (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
                        (unsigned long)vision_backlog_events);
+                printf("geom lane=%u full=%u clip=%u/%u lost=%u/%u brk=%u/%u "
+                       "corL=%u@%u corR=%u@%u valley=%u w=%u side=%d run=%u\r\n",
+                       (unsigned)track_geom_lane_rows, (unsigned)track_geom_full_rows,
+                       (unsigned)track_geom_clip_l_run, (unsigned)track_geom_clip_r_run,
+                       (unsigned)track_geom_lost_l_run, (unsigned)track_geom_lost_r_run,
+                       (unsigned)track_geom_break_l, (unsigned)track_geom_break_r,
+                       (unsigned)track_geom_corner_l_row, (unsigned)track_geom_corner_l_col,
+                       (unsigned)track_geom_corner_r_row, (unsigned)track_geom_corner_r_col,
+                       (unsigned)track_geom_valley_row, (unsigned)track_geom_valley_w,
+                       (int)track_geom_open_side, (unsigned)track_geom_run_max);
             }
         }
 

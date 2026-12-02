@@ -136,6 +136,35 @@ extern uint8 track_open_pct;                    // ×î´ó Êµ²â/Ä£ĞÍ °Ù·Ö±È(ÕûĞĞÈ«°
 extern uint8 track_open_white;                  // ÕÅ¿ªĞĞÀï"ÕûĞĞÈ«°×"µÄĞĞÊı
 extern int8  track_open_side;                   // ÕÅ¿ªÆ«Ïò: +1 ÓÒ²à³ö½ç, -1 ×ó²à³ö½ç, 0 ¶Ô³Æ/²»Ã÷
 
+//====================================================2f. V5.12 Ô­Ê¼°×¶Î¼¸ºÎÌØÕ÷£¨Ö»¹Û²ì£©=============================
+// Ä¿µÄ£º¸øÔªËØ²ã£¨Ê®×Ö/»·µº£©Ìá¹©¡°ĞÎ×´¡±Á¿¡£track_edges µÄÑ¡¶Î+ÏŞ·ù»á°Ñ¹ÕµãÄ¨Æ½£¬
+//       ËùÒÔÕâÀïÔÚÍ¬Ò»Ö¡ÔÙÉ¨Ò»±éÔ­Ê¼°×¶Î£¬Ö»¼ÇÂ¼£¬²»¸Ä±ß½ç/ÖĞÏß/dev£¬²»Ó°Ïì»ù´¡Ñ­¼£¡£
+// ³É±¾£º120 ĞĞ ¡Á Ò»´Î°×¶ÎÉ¨Ãè ¡Ö 0.2~0.4 ms¡£
+#define TRACK_GEOM_ENABLE           (1)     // 0 = ²»Ëã£¨Ê¡ ~0.3 ms£©£»1 = Ëã£¨Ö»Ğ´È«¾ÖÁ¿£©
+#define TRACK_GEOM_SCAN_LO          (10)    // É¨ÃèĞĞÏÂ½ç£¨Ô¶´¦£©
+#define TRACK_GEOM_SCAN_HI          (118)   // É¨ÃèĞĞÉÏ½ç£¨½ü´¦£©
+#define TRACK_GEOM_JUMP_PX          (6)     // ÏàÁÚĞĞ±ß½çÁĞ²î >= ´ËÖµËã¶Ïµã/¹Õµã£¨188 ¿í ¡Ö 94 ¿íµÄ 3 ÁĞ£©
+#define TRACK_GEOM_LANE_PCT_LO      (50)    // ³µµÀÓĞĞ§£ºÊµ²â¿í/Ä£ĞÍ¿í ÏÂÏŞ(%)
+#define TRACK_GEOM_LANE_PCT_HI      (170)   // ³µµÀÓĞĞ§£ºÉÏÏŞ(%)
+#define TRACK_GEOM_CLIP_EDGE        (2)     // ±ß½ç <= ´ËÖµ / >= TRACK_W-1-´ËÖµ ËãÌù±ß
+
+extern uint8 track_geom_lane_rows;      // ³µµÀÓĞĞ§ĞĞÊı£¨²»Ìù±ßÇÒ¿íÔÚÄ£ĞÍ 50%~170%£©
+extern uint8 track_geom_full_rows;      // ÕûĞĞÈ«°×ĞĞÊı
+extern uint8 track_geom_clip_l_run;     // ×ó²à×î³¤Á¬ĞøÌù±ßĞĞÊı
+extern uint8 track_geom_clip_r_run;     // ÓÒ²à×î³¤Á¬ĞøÌù±ßĞĞÊı
+extern uint8 track_geom_lost_l_run;     // ×ó²à×î³¤Á¬Ğø·ÇÊµ²âĞĞÊı£¨Ìù±ß+ÍâÍÆ£©
+extern uint8 track_geom_lost_r_run;     // ÓÒ²à×î³¤Á¬Ğø·ÇÊµ²âĞĞÊı
+extern uint8 track_geom_break_l;        // ×ó±ß½ç¶ÏµãÊı£¨|dcol| >= JUMP µÄ´ÎÊı£©
+extern uint8 track_geom_break_r;        // ÓÒ±ß½ç¶ÏµãÊı
+extern uint8 track_geom_corner_l_row;   // ×ó¹ÕµãĞĞ£¨0 = ±¾Ö¡ÎŞ£©
+extern uint8 track_geom_corner_l_col;
+extern uint8 track_geom_corner_r_row;   // ÓÒ¹ÕµãĞĞ£¨0 = ±¾Ö¡ÎŞ£©
+extern uint8 track_geom_corner_r_col;
+extern uint8 track_geom_valley_row;     // ×î¿íĞĞ£¨»·µº¡°¹Èµ×/¿Ú²¿¡±ºòÑ¡£¬0 = ÎŞ£©
+extern uint8 track_geom_valley_w;       // ¸ÃĞĞÊµ²â¿í(px)
+extern int8  track_geom_open_side;      // ¿íĞĞÆ«Ïò£º-1 Ö»×óÌù£¬+1 Ö»ÓÒÌù£¬0 ¶Ô³Æ/ÎŞ
+extern uint8 track_geom_run_max;        // µ¥ĞĞ×î´ó°×¶ÎÊı£¨Õï¶Ï£º¶Ïµã/½Ó·ì£©
+
 //====================================================2d. V5.4.5 »·µº£¨µ¥²à¿ª¿Ú + À­Ïß£©×´Ì¬»ú==============
 // ²Î¿¼ CSDN¡¶ÖÇÄÜ³µÑ§Ï°ÈÕ¼Ç¡¾ËÄ¡¿¡ª¡ª¡ª¡ª»·µº¡·µÄ×ö·¨, ÅĞ¾İÓÃÊµ²â×îÎÈµÄ"µ¥²à¿ª¿Ú":
 //   »·µºÈë¿Ú/³ö¿ÚÔÚÍ¼ÏñÉÏ¶¼ÊÇ"Ä³Ò»²à±ßÏßÁ¬Ğø¶ªÒ»¶Î(Ìù±ßµ½»­ÃæÍâ)" ¡ª¡ª ¾ÍÊÇ¿ª¿Ú(ËÀÇø).

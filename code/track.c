@@ -87,6 +87,24 @@ uint8 track_open_pct   = 0;
 uint8 track_open_white = 0;
 int8  track_open_side  = 0;
 
+// V5.12: 原始白段几何特征（只观察）
+uint8 track_geom_lane_rows   = 0;
+uint8 track_geom_full_rows   = 0;
+uint8 track_geom_clip_l_run  = 0;
+uint8 track_geom_clip_r_run  = 0;
+uint8 track_geom_lost_l_run  = 0;
+uint8 track_geom_lost_r_run  = 0;
+uint8 track_geom_break_l     = 0;
+uint8 track_geom_break_r     = 0;
+uint8 track_geom_corner_l_row = 0;
+uint8 track_geom_corner_l_col = 0;
+uint8 track_geom_corner_r_row = 0;
+uint8 track_geom_corner_r_col = 0;
+uint8 track_geom_valley_row  = 0;
+uint8 track_geom_valley_w    = 0;
+int8  track_geom_open_side   = 0;
+uint8 track_geom_run_max     = 0;
+
 // V5.7: 十字（主动重建）. 设计说明见 track.h 2e 段, 实现说明见下面 track_cross_* 函数组.
 uint8 track_cross_phase     = TRACK_CROSS_NONE;
 uint8 track_cross_type      = TRACK_CROSS_TYPE_NONE;
@@ -882,6 +900,196 @@ static void track_complete (void)
 //              更新 a 之前就先把本帧的开口量算出来 —— 否则"用开口量闸住 a"就变成用
 //              上一帧的开口量闸这一帧(差一帧)。
 //-------------------------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     原始白段几何特征（V5.12，只观察）
+// 返回参数     void
+// 备注信息     记录拐点/断点/贴边段/丢线段/最宽行，供元素层使用；
+//              不修改 track_left/right、中线、dev，不影响基础循迹。
+//-------------------------------------------------------------------------------------------------------------------
+static void track_geom_scan (void)
+{
+    int16 y;
+    uint8 have_prev  = 0;
+    uint8 prev_l     = 0;
+    uint8 prev_r     = TRACK_W - 1;
+    uint8 prev_mid   = TRACK_W / 2;
+    uint8 lost_l = 0,       lost_r = 0;
+    uint8 lost_l_max = 0,   lost_r_max = 0;
+    uint8 clip_l = 0,       clip_r = 0;
+    uint8 clip_l_max = 0,   clip_r_max = 0;
+    uint8 lane_rows  = 0;
+    uint8 full_rows  = 0;
+    uint8 run_max    = 0;
+    uint8 break_l    = 0;
+    uint8 break_r    = 0;
+    uint8 cor_l_row  = 0, cor_l_col = 0;
+    uint8 cor_r_row  = 0, cor_r_col = 0;
+    uint8 valley_row = 0;
+    uint8 valley_w   = 0;
+    int16 side       = 0;
+
+    for(y = TRACK_GEOM_SCAN_HI; y >= TRACK_GEOM_SCAN_LO; y --)
+    {
+        const uint8 *row = mt9v03x_image[y];
+        uint8  run_n = track_row_runs(row, track_threshold);
+        uint8  pick  = 0;
+        uint8  l = 0, r = TRACK_W - 1, w = 0;
+        uint8  clipped = 0, full = 0;
+        int16  span_a = (int16)(y - (int16)TRACK_W_VVP);
+        uint16 w_model;
+        uint8  i;
+        uint8  left_src  = track_left_src[y];
+        uint8  right_src = track_right_src[y];
+
+        if(span_a < TRACK_W_SPAN_MIN) { span_a = (int16)TRACK_W_SPAN_MIN; }
+        w_model = (uint16)(((uint32)track_w_a_milli * (uint16)span_a) / 1000U);
+
+        // 每侧贴边段 / 丢线段：直接用本帧 track_edges 已算好的 src，不额外扫图
+        if((uint8)TRACK_EDGE_CLIPPED == left_src)  { clip_l ++; } else { clip_l = 0; }
+        if((uint8)TRACK_EDGE_CLIPPED == right_src) { clip_r ++; } else { clip_r = 0; }
+        if(clip_l > clip_l_max) { clip_l_max = clip_l; }
+        if(clip_r > clip_r_max) { clip_r_max = clip_r; }
+
+        if((uint8)TRACK_EDGE_MEASURED != left_src)  { lost_l ++; } else { lost_l = 0; }
+        if((uint8)TRACK_EDGE_MEASURED != right_src) { lost_r ++; } else { lost_r = 0; }
+        if(lost_l > lost_l_max) { lost_l_max = lost_l; }
+        if(lost_r > lost_r_max) { lost_r_max = lost_r; }
+
+        if(run_n > run_max) { run_max = run_n; }
+
+        if(0 == run_n)
+        {
+            have_prev = 0;
+            continue;
+        }
+
+        // 选主段：含上一行中点 > 重叠最大 > 最宽
+        if(have_prev)
+        {
+            uint8 found = 0;
+            uint8 best  = 0;
+            for(i = 0; i < run_n; i ++)
+            {
+                if((track_run_st[i] <= prev_mid) && (prev_mid <= track_run_en[i]))
+                {
+                    best  = i;
+                    found = 1;
+                    break;
+                }
+            }
+            if(0 == found)
+            {
+                int16 best_ov = -1000;
+                for(i = 0; i < run_n; i ++)
+                {
+                    int16 a = (int16)track_run_st[i];
+                    int16 b = (int16)track_run_en[i];
+                    int16 lo = (a > (int16)prev_l) ? a : (int16)prev_l;
+                    int16 hi = (b < (int16)prev_r) ? b : (int16)prev_r;
+                    int16 ov = (int16)(hi - lo);
+                    if(ov > best_ov) { best_ov = ov; best = i; }
+                }
+                if(best_ov < -(int16)TRACK_BREAK_TOL) { found = 0; }
+                else                                  { found = 1; }
+            }
+            if(0 == found)
+            {
+                have_prev = 0;
+                continue;
+            }
+            pick = best;
+        }
+        else
+        {
+            uint8 widest = 0;
+            for(i = 0; i < run_n; i ++)
+            {
+                uint8 ww = (uint8)(track_run_en[i] - track_run_st[i]);
+                if(ww > widest) { widest = ww; pick = i; }
+            }
+        }
+
+        l = track_run_st[pick];
+        r = track_run_en[pick];
+        w = (uint8)(r - l);
+        clipped = (uint8)((l <= TRACK_GEOM_CLIP_EDGE) || (r >= (TRACK_W - 1 - TRACK_GEOM_CLIP_EDGE)));
+        full = (uint8)((l <= 1) && (r >= (TRACK_W - 2)) &&
+                       (track_row_white_pct(row, track_threshold) >= TRACK_WHITEOUT_ROW_PCT));
+
+        if(full) { full_rows ++; }
+        if(w > valley_w) { valley_w = w; valley_row = (uint8)y; }
+
+        if((0 == clipped) && (w_model > 0))
+        {
+            uint16 p = (uint16)(((uint32)w * 100U) / w_model);
+            if((p >= TRACK_GEOM_LANE_PCT_LO) && (p <= TRACK_GEOM_LANE_PCT_HI))
+            {
+                lane_rows ++;
+            }
+        }
+
+        if(have_prev)
+        {
+            int16 dl = (int16)l - (int16)prev_l;
+            int16 dr = (int16)r - (int16)prev_r;
+
+            if(dl >= (int16)TRACK_GEOM_JUMP_PX)
+            {
+                break_l ++;
+                if(0 == cor_l_row) { cor_l_row = (uint8)y; cor_l_col = l; }
+            }
+            else if(dl <= -(int16)TRACK_GEOM_JUMP_PX)
+            {
+                break_l ++;
+            }
+
+            if(dr <= -(int16)TRACK_GEOM_JUMP_PX)
+            {
+                break_r ++;
+                if(0 == cor_r_row) { cor_r_row = (uint8)y; cor_r_col = r; }
+            }
+            else if(dr >= (int16)TRACK_GEOM_JUMP_PX)
+            {
+                break_r ++;
+            }
+        }
+
+        if(clipped)
+        {
+            if((l <= TRACK_GEOM_CLIP_EDGE) && (r < (TRACK_W - 1 - TRACK_GEOM_CLIP_EDGE)))
+            {
+                side --;
+            }
+            else if((r >= (TRACK_W - 1 - TRACK_GEOM_CLIP_EDGE)) && (l > TRACK_GEOM_CLIP_EDGE))
+            {
+                side ++;
+            }
+        }
+
+        prev_l    = l;
+        prev_r    = r;
+        prev_mid  = (uint8)((l + r) / 2);
+        have_prev = 1;
+    }
+
+    track_geom_lane_rows    = lane_rows;
+    track_geom_full_rows    = full_rows;
+    track_geom_clip_l_run   = clip_l_max;
+    track_geom_clip_r_run   = clip_r_max;
+    track_geom_lost_l_run   = lost_l_max;
+    track_geom_lost_r_run   = lost_r_max;
+    track_geom_break_l      = break_l;
+    track_geom_break_r      = break_r;
+    track_geom_corner_l_row = cor_l_row;
+    track_geom_corner_l_col = cor_l_col;
+    track_geom_corner_r_row = cor_r_row;
+    track_geom_corner_r_col = cor_r_col;
+    track_geom_valley_row   = valley_row;
+    track_geom_valley_w     = valley_w;
+    track_geom_run_max      = run_max;
+    track_geom_open_side    = (int8)((side > 0) ? 1 : ((side < 0) ? (-1) : 0));
+}
+
 static void track_geometry_scan (uint16 a_milli)
 {
     int16 y;
@@ -2674,6 +2882,9 @@ void track_process (void)
                                                 //   "道路张开"和"算法自己补出来的边线"了.
     track_complete();
     track_geometry_scan(track_w_a_milli);       // V5.4.4: 用本帧最终 a 再算一次, 发布给 element.c 与日志
+#if TRACK_GEOM_ENABLE
+    track_geom_scan();                          // V5.12: 原始白段几何特征(只观察, 不改中线/控制)
+#endif
     track_ring_process();                       // V5.4.5: 环岛拐点+状态机+拉线(只改 mid_fixed)
     track_limit_slew();
     track_smooth_mid();
