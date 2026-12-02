@@ -635,7 +635,9 @@ int core0_main(void)
             control_notify_frame();
             track_set_running((uint8)((CTRL_RUN == control_get_state()) ? 1U : 0U));
             track_process();
+#if ELEMENT_ENABLE                        // 2026-12-02: 元素层总开关，0 = 不调用
             element_update(vision_frame, system_tick_ms, (CTRL_RUN == control_get_state()));
+#endif
             perf_ticks = IfxStm_getLower(&MODULE_STM0) - perf_start;
             vision_track_us = vision_ticks_to_us(perf_ticks);
             if(vision_track_us > vision_track_us_max)

@@ -20,6 +20,11 @@ uint8 track_edge_valid[TRACK_H];
 uint8 track_left_src[TRACK_H];
 uint8 track_right_src[TRACK_H];
 uint8 track_mid_src[TRACK_H];
+// K8(2026-12-02): 1 = 本行中线由"开口补线/环岛拉线"写出，不是由实测边推出来的。
+//   与 SINGLE_ESTIMATED 的区别：单边估计仍有至少一条实测边，half(y) 对 y 是仿射的 -> 二阶差分为 0，
+//   曲率可信；而补线/拉线是"从锚点行直线外推"，二阶差分恒 0 但与真实曲率无关，
+//   一旦混进曲率三点，会把 d2 往 0 拉，甚至给错符号（实测出现过 -89 ~ +108 这种物理不可能的值）。
+uint8 track_mid_filled[TRACK_H];
 uint8 track_mid_uniform[TRACK_UNIFORM_NUM];
 int16 track_dev                = 0;
 int16 track_dev_norm           = 0;
@@ -340,6 +345,7 @@ static void track_edges (void)
         track_left_src[y]    = TRACK_EDGE_INVALID;
         track_right_src[y]   = TRACK_EDGE_INVALID;
         track_mid_src[y]     = TRACK_MID_INVALID;
+        track_mid_filled[y] = 0;
         track_left[y]        = 0;
         track_right[y]       = TRACK_W - 1;
         track_mid[y]         = TRACK_W / 2;
@@ -810,6 +816,7 @@ static void track_fill_open_mid (void)
         track_mid_fixed[y] = (uint8)m;
         track_mid_src[y]   = TRACK_MID_SINGLE_ESTIMATED;    // 记成"单边估计", 让控制层当可信中线用
         track_edge_valid[y] = 1;
+        track_mid_filled[y] = 1;                            // K8: 标记为补线, 曲率不采信
     }
 }
 
@@ -1258,6 +1265,9 @@ static uint8 track_curv_point (uint8 i, int16 *x_out)
     uint8 src = track_mid_src[y];
 
     if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { return 0; }
+    if(0 != track_mid_filled[y]) { return 0; }        // K8(2026-12-02): 补线/拉线行不参与曲率三点
+    // K8(2026-12-02): 还要求至少一条边是实测 —— 两边都被画面切掉的行，中线只是"画面中心"，没有几何信息。
+    if((TRACK_EDGE_MEASURED != track_left_src[y]) && (TRACK_EDGE_MEASURED != track_right_src[y])) { return 0; }
     if((track_mid_uniform[i] <= 6U) || (track_mid_uniform[i] >= (uint8)(TRACK_W - 6))) { return 0; }
 
     *x_out = (int16)track_mid_uniform[i];
@@ -1806,6 +1816,7 @@ void track_clear (void)
         track_left_src[i]   = TRACK_EDGE_INVALID;
         track_right_src[i]  = TRACK_EDGE_INVALID;
         track_mid_src[i]    = TRACK_MID_INVALID;
+        track_mid_filled[i] = 0;
         if(i < TRACK_UNIFORM_NUM)
         {
             track_mid_uniform[i] = TRACK_W / 2;
@@ -2056,6 +2067,7 @@ static void track_ring_pull_line (int16 row_a, int16 x_a, int16 row_b, int16 x_b
         track_mid_fixed[y]  = (uint8)v;
         track_mid_src[y]    = TRACK_MID_SINGLE_ESTIMATED;
         track_edge_valid[y] = 1;
+        track_mid_filled[y] = 1;                      // K8: 环岛拉线 -> 标记为补线, 曲率不采信
     }
 }
 

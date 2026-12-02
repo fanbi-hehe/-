@@ -795,15 +795,26 @@ static void ctrl_auto_lookahead_update (uint32 now_ms)
         if(curv < 0) { curv = (int16)(-curv); }
 
         old_band = ctrl_la_band;
-        if(old_band < 2)
+        // K14(2026-12-02): 改成按"当前档"分派，补上 S1 -> S0 的回归路径。
+        //   原写法 old_band<2 只判进档、old_band==2 只判退档，于是从 S1 既回不到 S0，
+        //   也进不了 S2 以外的任何出口 —— 直道一直停在 56 行（实测 S0(65) 占比 0%~1%）。
+        if(old_band >= 2)
         {
-            if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))      { ctrl_la_band = 2; }
-            else if(curv > (int16)(CTRL_CURV_D2_S1 + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
+            // 在 S2(最远)：曲率变小逐级退回
+            if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
+            else if(curv < (int16)(CTRL_CURV_D2_S2 - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+        }
+        else if(old_band == 1)
+        {
+            // 在 S1：曲率变大进 S2，曲率掉到直道线以下回 S0（原来缺这一条）
+            if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))       { ctrl_la_band = 2; }
+            else if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))  { ctrl_la_band = 0; }
         }
         else
         {
-            if(curv < (int16)(CTRL_CURV_D2_S1 - CTRL_CURV_HYST))       { ctrl_la_band = 0; }
-            else if(curv < (int16)(CTRL_CURV_D2_S2 - CTRL_CURV_HYST)) { ctrl_la_band = 1; }
+            // 在 S0(最近)：只往上走
+            if(curv > (int16)(CTRL_CURV_D2_S2 + CTRL_CURV_HYST))       { ctrl_la_band = 2; }
+            else if(curv > (int16)(CTRL_CURV_D2_S1 + CTRL_CURV_HYST))  { ctrl_la_band = 1; }
         }
 
         // 档号变大 = 行号变小 = **看得更远**(deff 降低, 转向变缓): 现在要连续确认;
