@@ -1,3 +1,6 @@
+# Eclipse 工作空间元数据（曾误在工程目录内启动 ADS 生成，被 CDT 当作源码扫描）
+.metadata/
+
 # TASKING / AURIX Development Studio 构建产物（Debug 目录约 66 MB，必须排除）
 Debug/
 Release/
