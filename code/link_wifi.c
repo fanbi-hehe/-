@@ -32,7 +32,84 @@ static float  link_osc[LINK_WIFI_OSC_CH];
 
 static seekfree_assistant_camera_struct       link_cam;
 static seekfree_assistant_oscilloscope_struct link_oscope;
+
+/* Boundary overlay: left / right edge + midline split by source.
+ * Points are (x, y) uint8 pairs, one point per row; buffers are 2*TRACK_H. */
+static seekfree_assistant_camera_boundary_struct link_bnd_left;
+static seekfree_assistant_camera_boundary_struct link_bnd_right;
+static seekfree_assistant_camera_boundary_struct link_bnd_mid_meas;
+static seekfree_assistant_camera_boundary_struct link_bnd_mid_est;
+static seekfree_assistant_camera_boundary_struct link_bnd_mid_elem;
+static uint8 link_buf_left[TRACK_H * 2];
+static uint8 link_buf_right[TRACK_H * 2];
+static uint8 link_buf_mid_meas[TRACK_H * 2];
+static uint8 link_buf_mid_est[TRACK_H * 2];
+static uint8 link_buf_mid_elem[TRACK_H * 2];
 #pragma section all restore
+
+/* Overlay colours (RGB565) */
+#define LINK_COL_LEFT       (0x07E0u)   /* green  */
+#define LINK_COL_RIGHT      (0x001Fu)   /* blue   */
+#define LINK_COL_MID_MEAS   (0xFFFFu)   /* white  */
+#define LINK_COL_MID_EST    (0xFFE0u)   /* yellow */
+#define LINK_COL_MID_ELEM   (0xF800u)   /* red    */
+#define LINK_COL_BAND       (0x7BEFu)   /* gray   */
+#define LINK_COL_LOOKAHEAD  (0xF800u)   /* red    */
+
+/* Pick rows by source and pack them as (x, y) pairs.
+ * mode 0 = any non-invalid edge row, 1 = mid BOTH, 2 = mid estimated, 3 = mid ELEMENT. */
+static uint16 link_pack_rows (uint8 *buf, const uint8 *xs, const uint8 *srcs, uint8 mode)
+{
+    uint16 n = 0;
+    uint8  y;
+
+    for(y = 0; y < TRACK_H; y ++)
+    {
+        uint8 keep = 0;
+
+        if(0 == mode)
+        {
+            keep = (srcs[y] != TRACK_EDGE_INVALID);
+        }
+        else if(1 == mode)
+        {
+            keep = (srcs[y] == TRACK_MID_BOTH_MEASURED);
+        }
+        else if(2 == mode)
+        {
+            keep = (   (srcs[y] == TRACK_MID_SINGLE_ESTIMATED)
+                    || (srcs[y] == TRACK_MID_EXTRAPOLATED)
+                    || (srcs[y] == TRACK_MID_WHITEOUT) );
+        }
+        else
+        {
+            keep = (srcs[y] == TRACK_MID_ELEMENT);
+        }
+
+        if(0 == keep)
+        {
+            continue;
+        }
+
+        buf[n * 2u + 0u] = xs[y];
+        buf[n * 2u + 1u] = y;
+        n ++;
+    }
+
+    return n;
+}
+
+/* Length is per-frame, so re-run config() (it also recomputes the checksum). */
+static void link_send_boundary (seekfree_assistant_camera_boundary_struct *obj, uint8 *buf,
+                                uint16 n, uint16 color)
+{
+    if(0 == n)
+    {
+        return;
+    }
+    seekfree_assistant_camera_boundary_config(obj, SEEKFREE_ASSISTANT_DATA_TYPE_UINT8, color, n, buf);
+    seekfree_assistant_camera_boundary_send(obj);
+}
 
 void link_wifi_cpu1_init (void)
 {
@@ -109,7 +186,34 @@ void link_wifi_cpu1_task (void)
     // image is 22.6 KB: send at a lower rate
     if(++ link_div >= LINK_WIFI_FRAME_DIV)
     {
+        uint16 n;
+
         link_div = 0;
+
+        // edges + midline overlay, same vision frame as the image below
+        n = link_pack_rows(link_buf_left, track_left, track_left_src, 0);
+        link_send_boundary(&link_bnd_left, link_buf_left, n, LINK_COL_LEFT);
+
+        n = link_pack_rows(link_buf_right, track_right, track_right_src, 0);
+        link_send_boundary(&link_bnd_right, link_buf_right, n, LINK_COL_RIGHT);
+
+        n = link_pack_rows(link_buf_mid_meas, track_mid_fixed, track_mid_src, 1);
+        link_send_boundary(&link_bnd_mid_meas, link_buf_mid_meas, n, LINK_COL_MID_MEAS);
+
+        n = link_pack_rows(link_buf_mid_est, track_mid_fixed, track_mid_src, 2);
+        link_send_boundary(&link_bnd_mid_est, link_buf_mid_est, n, LINK_COL_MID_EST);
+
+        n = link_pack_rows(link_buf_mid_elem, track_mid_fixed, track_mid_src, 3);
+        link_send_boundary(&link_bnd_mid_elem, link_buf_mid_elem, n, LINK_COL_MID_ELEM);
+
+        // open band (only when it is actually open) + lookahead row marker
+        if(track_open_rows > 0)
+        {
+            seekfree_assistant_camera_rectangular_send(0, TRACK_OPEN_ROW_LO, TRACK_W,
+                (uint16)(TRACK_OPEN_ROW_HI - TRACK_OPEN_ROW_LO + 1), LINK_COL_BAND);
+        }
+        seekfree_assistant_camera_rectangular_send(0, track_lookahead_row, TRACK_W, 1, LINK_COL_LOOKAHEAD);
+
         seekfree_assistant_camera_send(&link_cam);
         link_frames ++;
     }
