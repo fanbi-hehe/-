@@ -31,6 +31,8 @@
 #define LINK_WIFI_TARGET_PORT       "8080"
 #define LINK_WIFI_LOCAL_PORT        "6666"
 #define LINK_WIFI_FRAME_DIV         (4)             // send 1 image per N vision frames
+#define LINK_WIFI_OVERLAY           (0)             // 1 = PC draws edges/mid/band/lookahead over the image
+                                                    // 0 = raw grayscale image only (offline video analysis)
 #define LINK_WIFI_OSC_CH            (16)
 
 void   link_wifi_cpu1_init (void);   // CPU1: call once before the CPU1 loop

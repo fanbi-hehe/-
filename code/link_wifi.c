@@ -378,33 +378,37 @@ void link_wifi_cpu1_task (void)
     // image is 22.6 KB: send at a lower rate
     if(++ link_div >= LINK_WIFI_FRAME_DIV)
     {
-        uint16 n;
-
         link_div = 0;
 
-        // edges + midline overlay, same vision frame as the image below
-        n = link_pack_rows(link_buf_left, track_left, track_left_src, 0);
-        link_send_boundary(&link_bnd_left, link_buf_left, n, LINK_COL_LEFT);
-
-        n = link_pack_rows(link_buf_right, track_right, track_right_src, 0);
-        link_send_boundary(&link_bnd_right, link_buf_right, n, LINK_COL_RIGHT);
-
-        n = link_pack_rows(link_buf_mid_meas, track_mid_fixed, track_mid_src, 1);
-        link_send_boundary(&link_bnd_mid_meas, link_buf_mid_meas, n, LINK_COL_MID_MEAS);
-
-        n = link_pack_rows(link_buf_mid_est, track_mid_fixed, track_mid_src, 2);
-        link_send_boundary(&link_bnd_mid_est, link_buf_mid_est, n, LINK_COL_MID_EST);
-
-        n = link_pack_rows(link_buf_mid_elem, track_mid_fixed, track_mid_src, 3);
-        link_send_boundary(&link_bnd_mid_elem, link_buf_mid_elem, n, LINK_COL_MID_ELEM);
-
-        // open band (only when it is actually open) + lookahead row marker
-        if(track_open_rows > 0)
+#if LINK_WIFI_OVERLAY
         {
-            seekfree_assistant_camera_rectangular_send(0, TRACK_OPEN_ROW_LO, TRACK_W,
-                (uint16)(TRACK_OPEN_ROW_HI - TRACK_OPEN_ROW_LO + 1), LINK_COL_BAND);
+            uint16 n;
+
+            // edges + midline overlay, same vision frame as the image below
+            n = link_pack_rows(link_buf_left, track_left, track_left_src, 0);
+            link_send_boundary(&link_bnd_left, link_buf_left, n, LINK_COL_LEFT);
+
+            n = link_pack_rows(link_buf_right, track_right, track_right_src, 0);
+            link_send_boundary(&link_bnd_right, link_buf_right, n, LINK_COL_RIGHT);
+
+            n = link_pack_rows(link_buf_mid_meas, track_mid_fixed, track_mid_src, 1);
+            link_send_boundary(&link_bnd_mid_meas, link_buf_mid_meas, n, LINK_COL_MID_MEAS);
+
+            n = link_pack_rows(link_buf_mid_est, track_mid_fixed, track_mid_src, 2);
+            link_send_boundary(&link_bnd_mid_est, link_buf_mid_est, n, LINK_COL_MID_EST);
+
+            n = link_pack_rows(link_buf_mid_elem, track_mid_fixed, track_mid_src, 3);
+            link_send_boundary(&link_bnd_mid_elem, link_buf_mid_elem, n, LINK_COL_MID_ELEM);
+
+            // open band (only when it is actually open) + lookahead row marker
+            if(track_open_rows > 0)
+            {
+                seekfree_assistant_camera_rectangular_send(0, TRACK_OPEN_ROW_LO, TRACK_W,
+                    (uint16)(TRACK_OPEN_ROW_HI - TRACK_OPEN_ROW_LO + 1), LINK_COL_BAND);
+            }
+            seekfree_assistant_camera_rectangular_send(0, track_lookahead_row, TRACK_W, 1, LINK_COL_LOOKAHEAD);
         }
-        seekfree_assistant_camera_rectangular_send(0, track_lookahead_row, TRACK_W, 1, LINK_COL_LOOKAHEAD);
+#endif
 
         seekfree_assistant_camera_send(&link_cam);
         link_frames ++;
