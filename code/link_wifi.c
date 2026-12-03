@@ -111,6 +111,196 @@ static void link_send_boundary (seekfree_assistant_camera_boundary_struct *obj, 
     seekfree_assistant_camera_boundary_send(obj);
 }
 
+/* ---- Live parameter downlink + text commands from the Assistant ------------
+ * The assistant sends one float per channel on every slider change; we poll it
+ * once per vision frame (~50 Hz) on CPU1.
+ *
+ * Every channel is applied through the SAME clamped setters the keyboard and
+ * serial path already use, so the WiFi link cannot push a gain outside the
+ * range control.c allows. Nothing is persisted: a power cycle restores the
+ * defaults in control.h.
+ *
+ * Channel units are picked so an integer assistant step maps exactly:
+ *   ch0 base      0 .. CTRL_BASE_MAX        raw            step 1
+ *   ch1 Kd        0 .. 200    (x10000)      0.0000..0.0200 step 1
+ *   ch2 Kt        0 .. 200    (x10000)      0.0000..0.0200 step 1
+ *   ch3 Kff       0 .. 40     (x10000)      0.0000..0.0040 step 1
+ *   ch4 slew      10 .. 300   (x1000)       0.010..0.300   step 10
+ *   ch5 lookahead 28 .. 119   (row)                         step 2
+ *   ch6 curv_ff   -200 .. 200 (x10000)      -0.0200..0.0200 step 20
+ *   ch7 reserved
+ * The assistant-side min/max/step must match this table, otherwise a value is
+ * clamped here and the slider will not track back.
+ */
+static int16 link_param_round (float v)
+{
+    return (int16)((v >= 0.0f) ? (v + 0.5f) : (v - 0.5f));
+}
+
+static void link_param_apply (uint8 ch, float value)
+{
+    int16 v     = link_param_round(value);
+    int16 cur   = 0;
+    int16 delta = 0;
+
+    switch(ch)
+    {
+        case 0:                                                     // base speed
+            if(v < 0) { v = 0; }
+            control_set_base_cmd(v);                                // clamps to speed limit
+            break;
+
+        case 1:                                                     // Kd, 1e-4
+            if(v < 0) { v = 0; }
+            if(v > 200) { v = 200; }
+            cur   = control_get_dev_kp_x10000();
+            delta = (int16)(v - cur);
+            if(0 != delta) { control_adjust_dev_kp(delta); }
+            break;
+
+        case 2:                                                     // Kt, 1e-4
+            if(v < 0) { v = 0; }
+            if(v > 200) { v = 200; }
+            cur   = control_get_trend_kp_x10000();
+            delta = (int16)(v - cur);
+            if(0 != delta) { control_adjust_trend_kp(delta); }
+            break;
+
+        case 3:                                                     // Kff, 1e-4
+            if(v < 0) { v = 0; }
+            if(v > 40) { v = 40; }
+            cur   = control_get_trend_ff_x10000();
+            delta = (int16)(v - cur);
+            if(0 != delta) { control_adjust_trend_ff(delta); }
+            break;
+
+        case 4:                                                     // slew, 1e-3, step 10
+            if(v < 10) { v = 10; }
+            if(v > 300) { v = 300; }
+            cur   = control_get_ratio_slew_milli();
+            delta = (int16)((v - cur) / 10);
+            if(0 != delta) { control_adjust_ratio_slew(delta); }
+            break;
+
+        case 5:                                                     // lookahead row, step 2
+            if(v < TRACK_LOOKAHEAD_MIN) { v = TRACK_LOOKAHEAD_MIN; }
+            if(v > TRACK_LOOKAHEAD_MAX) { v = TRACK_LOOKAHEAD_MAX; }
+            cur   = (int16)track_lookahead_row;
+            delta = (int16)((v - cur) / 2);
+            if(0 != delta) { control_adjust_lookahead(delta); }
+            break;
+
+        case 6:                                                     // curv_ff gain, 1e-4, step 20
+            if(v < -200) { v = -200; }
+            if(v > 200)  { v = 200; }
+            cur   = control_get_curv_ff_x10000();
+            delta = (int16)((v - cur) / 20);
+            if(0 != delta) { control_adjust_curv_ff(delta); }
+            break;
+
+        default:                                                    // ch7 reserved
+            break;
+    }
+}
+
+/* ---- Inbound stream: tuning frames + plain-text commands -------------------
+ * The Assistant puts two kinds of bytes on the same TCP stream:
+ *   1) tuning frame: 0x55 | sum | 0x20 | ch(1..8) | float(4)
+ *   2) whatever you type in its send box, e.g. "r" or "s"
+ * seekfree_assistant_debug_param_analysis() cannot be used any more: it owns
+ * the receive FIFO and silently discards non-frame bytes, so a typed "r" would
+ * never be seen. This file demuxes the stream itself instead.
+ *
+ * SAFETY: this makes WiFi able to START the car. Only 'r'/'R' (start) and
+ * 's'/'S' (stop) are honoured, with exactly the serial semantics
+ * (clear fault + start / stop). Every other byte is ignored: no other command
+ * is accepted over the air, and start still goes through control_start(),
+ * which rejects a stale/faulted path on its own.
+ */
+#define LINK_RX_HEAD        (0x55u)
+#define LINK_RX_PARAM_CMD   (0x20u)
+#define LINK_RX_FRAME_LEN   (8u)
+
+static uint8 link_rx_frame[LINK_RX_FRAME_LEN];
+static uint8 link_rx_len = 0;
+
+static uint8 link_rx_sum (const uint8 *buf, uint8 len)
+{
+    uint8 s = 0;
+
+    while(len --) { s += *buf ++; }
+
+    return s;
+}
+
+static void link_text_cmd (uint8 ch)
+{
+    if(('r' == ch) || ('R' == ch))
+    {
+        control_clear_fault();
+        control_start();
+    }
+    else if(('s' == ch) || ('S' == ch))
+    {
+        control_stop();
+    }
+}
+
+static void link_rx_feed (uint8 b)
+{
+    union { uint8 b[4]; float f; } cv;
+    uint8 i;
+    uint8 sum;
+    uint8 ok;
+
+    if((0 == link_rx_len) && (LINK_RX_HEAD != b))
+    {
+        link_text_cmd(b);                       // plain text byte, not a frame
+        return;
+    }
+
+    link_rx_frame[link_rx_len ++] = b;
+
+    while(link_rx_len >= LINK_RX_FRAME_LEN)
+    {
+        sum = link_rx_frame[1];                 // header stores its own sum
+        link_rx_frame[1] = 0;
+        ok = (uint8)((LINK_RX_PARAM_CMD == link_rx_frame[2]) &&
+                     (sum == link_rx_sum(link_rx_frame, LINK_RX_FRAME_LEN)));
+        link_rx_frame[1] = sum;                 // restore for the resync path
+
+        if(ok && (link_rx_frame[3] >= 1u) && (link_rx_frame[3] <= 8u))
+        {
+            cv.b[0] = link_rx_frame[4];
+            cv.b[1] = link_rx_frame[5];
+            cv.b[2] = link_rx_frame[6];
+            cv.b[3] = link_rx_frame[7];
+            link_param_apply((uint8)(link_rx_frame[3] - 1u), cv.f);
+            link_rx_len = 0;
+        }
+        else
+        {   // bad frame: slide the window one byte and retry, never lock up
+            for(i = 1; i < LINK_RX_FRAME_LEN; i ++) { link_rx_frame[i - 1u] = link_rx_frame[i]; }
+            link_rx_len --;
+        }
+    }
+}
+
+static void link_rx_task (void)
+{
+    uint8   buf[32];
+    uint32  n;
+    uint32  i;
+    uint8   round;
+
+    for(round = 0; round < 4; round ++)
+    {
+        n = wifi_spi_read_buffer(buf, (uint32)sizeof(buf));
+        if(0 == n) { break; }
+        for(i = 0; i < n; i ++) { link_rx_feed(buf[i]); }
+    }
+}
+
 void link_wifi_cpu1_init (void)
 {
     uint8 ret;
@@ -162,6 +352,8 @@ void link_wifi_cpu1_task (void)
         return;                             // no new vision frame
     }
     link_seen_seq = seq;
+
+    link_rx_task();                         // assistant tuning frames + r/s text
 
     link_osc[0]  = (float)track_dev;
     link_osc[1]  = (float)track_trend;
