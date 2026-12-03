@@ -2465,10 +2465,8 @@ static void track_cross_scan (void)
     track_cross_path_rows  = 0;
     track_cross_type       = TRACK_CROSS_TYPE_NONE;
 
-    if(0 == TRACK_CROSS_ENABLE)
-    {
-        return;
-    }
+    // V5.13: 关掉接管时扫描照常跑, 只写诊断量; 接管闸门在 track_cross_process().
+    //   这样主动重建关掉时, CSV 里仍能看到检测器对直道/弯道的原始判决.
 
     for(y = 0; y < (int16)TRACK_H; y ++)
     {
@@ -2740,7 +2738,11 @@ static void track_cross_process (void)
 
     if(0 == TRACK_CROSS_ENABLE)
     {
-        track_cross_reset();
+        // V5.13: 与环岛状态机同一套做法 —— 观测量照留, 相位每帧打回 NONE,
+        //   永不调用 track_cross_build(), 也就永不会覆盖 track_mid_fixed[].
+        track_cross_phase      = TRACK_CROSS_NONE;
+        track_cross_path_rows  = 0;
+        track_cross_last_valid = 0;
         return;
     }
     if(0 == track_running)
