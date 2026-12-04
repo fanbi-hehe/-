@@ -67,7 +67,8 @@
 
 | 项 | 值 | 备注 |
 | --- | --- | --- |
-| Kd | 0.0025 @ 59 行（`deff = ref × 403 / L`） | `g/h` 调的是 ref；`e` 同时显示 `dev` 与 `deff` |
+| Kd | **0.0020** @ 59 行（`deff = ref × 403 / L`，再乘随速衰减） | `g/h` 调的是 ref；`e` 同时显示 `dev` 与 `deff`。2026-12-04 实测：0.0025 在 base20 直道等幅摆 ±35 px，0.0020 立刻收敛 |
+| 随速增益 | 参考 base 22，最低 65% | base_out > 22 后 `Kd ×= 22/base_out`（只降不升）。实测稳定边界：base20 稳 / 22 起振 / 24 等幅 / 26 出线 |
 | Kt / Kff | 0.0008 / 0.0006 | 趋势比例 + 方向前馈 |
 | 滤波 α / 斜率 | 0.50 / 0.07（每 20 ms） | V5.4.6 回退到已验证值；0.75/0.12 无收益 |
 | 转向比上限 | 0.30 | 轮距 150 mm，满舵等效 R≈0.25 m |
@@ -127,7 +128,7 @@ PWM 17 kHz、占空满量程 10000、编码器 512 线 × 1 倍频、死区 0（
 
 ```
 znc2-baseline/            ← 本基线（唯一开发副本）
-├── code/                 感知 track.c / 决策 control.c / 元素 element.c / 执行 motor_encoder.c / 显示 track_view.c / 调试 link_wifi.c（WiFi 图传+示波器，默认关，跑 CPU1）
+├── code/                 感知 track.c / 决策 control.c / 元素 element.c / 执行 motor_encoder.c / 显示 track_view.c / 调试 link_wifi.c（WiFi 图传+示波器+文本通道，2026-12-03 起 `LINK_WIFI_ENABLE=1`，跑 CPU1）
 ├── user/                 cpu0_main.c / cpu1_main.c / isr.c / isr_config.h
 ├── libraries/            逐飞 TC264 开源库（GBK）
 ├── docs/
