@@ -1,0 +1,128 @@
+﻿/* csim_harness.c -- 在 PC 上用 gcc 跑固件的 track.c + element_ref.c 做离线回归。
+ *
+ * 目的：新写的 C 代码（尤其参考实现环岛）在上车前先用真实录像帧跑一遍，
+ * 和 Python 侧 ref_entry_probe 的窗口对比，避免"烧一次->看一次现象"的低效循环。
+ *
+ * 用法：csim_harness <frame.pgm> [more.pgm ...]
+ * 输出：每帧一行 CSV，列见 printf 处。
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "code/track.h"
+#include "code/element_ref.h"
+#include "code/element.h"
+
+volatile uint32 system_tick_ms = 0;
+uint8 mt9v03x_image[120][188];
+
+static int read_pgm(const char *path, uint8 *buf)
+{
+    FILE *f = fopen(path, "rb");
+    int w = 0, h = 0, mx = 0, n;
+    char tag[8];
+    if (!f) return -1;
+    if (fscanf(f, "%7s %d %d %d", tag, &w, &h, &mx) != 4) { fclose(f); return -1; }
+    if (w != 188 || h != 120) { fclose(f); return -1; }
+    /* 跳过 header 空白 */
+    fgetc(f);
+    n = (int)fread(buf, 1, (size_t)(w * h), f);
+    fclose(f);
+    return (n == w * h) ? 0 : -1;
+}
+
+uint8 element_ref_left_jumps(void);
+uint8 element_ref_right_jumps(void);
+int16 element_ref_miss_left(void);
+int16 element_ref_miss_right(void);
+int16 element_ref_off_line(void);
+int element_ref_ring_valley(void);
+int element_ref_ring_corner(void);
+uint16 element_ref_ring_frames(void);
+int16 element_ref_rings(void);
+unsigned char element_ref_left_fail(void);
+unsigned char element_ref_right_fail(void);
+
+int main(int argc, char **argv)
+{
+    int i;
+    if (argc > 1 && argv[1][0] == '@')
+    {
+        static char lines[4096][260];
+        FILE *lf = fopen(argv[1] + 1, "r");
+        int n = 0; int bll = 0, brr = 0;
+        if (!lf) { fprintf(stderr, "bad list\n"); return 1; }
+        while (n < 4096 && fgets(lines[n], sizeof(lines[n]), lf))
+        {
+            size_t L = strlen(lines[n]);
+            while (L && (lines[n][L-1] == '\n' || lines[n][L-1] == '\r')) lines[n][--L] = 0;
+            if (L) n++;
+        }
+        fclose(lf);
+        track_clear();
+        element_ref_init();
+        track_set_running(1);
+        {
+        FILE *of = (argc > 2) ? fopen(argv[2], "w") : stdout;
+        fprintf(of, "frame,thr,open_rows,w_fit,dev,path,la_src,ring_act,ring_dir,ring_ph,jL,jR,missL,missR,off,el_act,el_ty,el_base,el_hold,bl,br,valley,corner,frames,rings,lfail,rfail,l40,r40,m40,l59,r59,m59,l70,r70,m70\n");
+        for (i = 0; i < n; i ++)
+        {
+            if (read_pgm(lines[i], &mt9v03x_image[0][0]) != 0) continue;
+            system_tick_ms += 20U;
+            track_process();
+            element_update((uint32)(i+1), system_tick_ms, 1U);
+            { int yy; int bl=0, br=0;
+              for (yy = 20; yy <= 80; yy ++) {
+                  if (track_left_src[yy]  != TRACK_EDGE_MEASURED) bl ++;
+                  if (track_right_src[yy] != TRACK_EDGE_MEASURED) br ++;
+              }
+              bll = bl; brr = br; }
+            fprintf(of, "%s,%u,%u,%u,%d,%u,%u,%u,%d,%u,%u,%u,%d,%d,%d,%u,%u,%u,%u,%d,%d,%d,%d,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+                   lines[i], track_threshold, track_open_rows, track_debug_w_fit,
+                   (int)track_dev, (unsigned)track_path_state, (unsigned)track_debug_la_src,
+                   (unsigned)element_ref_ring_active(), (int)element_ref_ring_dir(),
+                   (unsigned)element_ref_ring_phase(),
+                   (unsigned)element_ref_left_jumps(), (unsigned)element_ref_right_jumps(),
+                   (int)element_ref_miss_left(), (int)element_ref_miss_right(),
+                   (int)element_ref_off_line(),
+                   element_guidance.active, element_guidance.type,
+                   element_guidance.base_scale, element_guidance.hold_valid,
+                   bll, brr,
+                   (int)element_ref_ring_valley(), (int)element_ref_ring_corner(),
+                   (unsigned)element_ref_ring_frames(), (int)element_ref_rings(),
+                   (unsigned)element_ref_left_fail(), (unsigned)element_ref_right_fail(),
+                   track_left[40], track_right[40], track_mid_fixed[40],
+                   track_left[59], track_right[59], track_mid_fixed[59],
+                   track_left[70], track_right[70], track_mid_fixed[70]);
+        }
+        if (of != stdout) fclose(of);
+        }
+        return 0;
+    }
+
+    track_clear();
+    element_ref_init();
+    track_set_running(1);
+
+    printf("frame,thr,open_rows,w_fit,dev,path,la_src,ring_act,ring_dir,ring_ph,jL,jR,missL,missR,off,el_act,el_ty,el_base,el_hold\n");
+    for (i = 1; i < argc; i++)
+    {
+        if (read_pgm(argv[i], &mt9v03x_image[0][0]) != 0)
+        {
+            fprintf(stderr, "bad pgm: %s\n", argv[i]);
+            continue;
+        }
+        system_tick_ms += 20U;
+        track_process();
+        printf("%s,%u,%u,%u,%d,%u,%u,%u,%d,%u,%u,%u,%d,%d,%d\n",
+               argv[i], track_threshold, track_open_rows, track_debug_w_fit,
+               (int)track_dev, (unsigned)track_path_state, (unsigned)track_debug_la_src,
+               (unsigned)element_ref_ring_active(), (int)element_ref_ring_dir(),
+               (unsigned)element_ref_ring_phase(),
+               (unsigned)element_ref_left_jumps(), (unsigned)element_ref_right_jumps(),
+               (int)element_ref_miss_left(), (int)element_ref_miss_right(),
+               (int)element_ref_off_line());
+    }
+    return 0;
+}
