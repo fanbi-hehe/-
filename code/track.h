@@ -315,7 +315,7 @@ void  track_cross_reset(void);
 
 // V5.4.2/V5.4.3 诊断量
 extern uint16 track_debug_w_est;                // V5.4.4 起: 前瞻行的期望宽度(px), 可超画面宽, 最大 480
-extern uint8  track_debug_la_src;               // 本帧前瞻行中线的来源(TRACK_MID_xxx)
+extern uint8  track_debug_la_src;               // 本帧   前瞻行中线的来源(TRACK_MID_xxx)
 extern uint16 track_debug_w_a_milli;            // 本帧实际使用的 a*1000
 extern uint8  track_debug_w_fit;                // 本帧拟合合格行占比(%), 0 = 本帧未更新
 extern uint8  track_debug_w_valid;              // 1 = 本帧的 a 已被实帧确认; 0 = 仍在用默认 a

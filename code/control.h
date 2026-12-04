@@ -29,9 +29,14 @@
 #define CTRL_DUTY_MAX           (PWM_DUTY_MAX)
 
 #define CTRL_STEER_SIGN         (+1)
-#define CTRL_DEV_KP_DEFAULT     (0.0025f)   // 这是 REF_ROW 上的值; 实际用值 = 本值 x 403/L(当前前瞻行)
+#define CTRL_DEV_KP_DEFAULT     (0.0020f)   /* 2026-12-04 实测: 0.0025 在 base20 直道等幅摆(-35px), 0.0020 立刻收敛 */
 #define CTRL_DEV_KP_REF_ROW     (59U)       // V5.4.6: Kd 的标定行. 59 是 28 cm 机位下与 11-28 的 40 行等价的预瞄点
 #define CTRL_DEV_KP_REF_MM      (403.0f)    // REF_ROW 到车头的距离(mm), 来自实测行->距离表
+/* 随速增益衰减 (2026-12-04): 差速量 = base x ratio, 所以航向环增益正比于车速.
+ * base 低于参考值不降(低速保持原来的灵敏), 高于参考值按 参考/实际 衰减,
+ * 最多降到 CTRL_GAIN_SCALE_MIN. 实测边界: base20 稳, base22 起振, base24 等幅, base26 出线. */
+#define CTRL_GAIN_REF_BASE      (22)        /* 参考 base: <= 它不降增益 */
+#define CTRL_GAIN_SCALE_MIN     (0.65f)     /* 增益最多降到 65% */
 #define CTRL_TREND_KP_DEFAULT   (0.0008f)
 #define CTRL_TREND_FF_DEFAULT   (0.0006f)
 #define CTRL_FILTER_ALPHA       (0.50f)   // V5.4.6 回退到已验证值: 11-29 日志反算 0.0023*dev+(kt+kff)*trend 与 ratio_raw 相关 0.999,
@@ -123,7 +128,6 @@
 #define CTRL_LOG_SIZE           (448)       // V5.4.4: 448 x 51 B = 22.8 KB = 9.0 s, 比 V5.4.3 的 24 KB 还小
 #define CTRL_ELEMENT_HOLD_ALPHA (0.35f)     // V5.4.4: 元素开口内每帧向"进入时的转向"收敛的比例
 #define CTRL_ELEMENT_LOST_SCALE (0.60f)     // V5.4.4: 元素窗口内判 LOST 时的速度系数(不再刹车, 见 control.c LOST 分支)
-#define VISION_UART_DEBUG       (0)
 
 typedef enum
 {

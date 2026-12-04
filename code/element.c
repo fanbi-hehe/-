@@ -1,10 +1,13 @@
 #include "code/element.h"
+#include "code/element_ref.h"                  // V5.15: ²Î¿¼ÊµÏÖ»·µº
 
 /*********************************************************************************************************************
-* V5.4.4 ÔªËØ²ãÊµÏÖ
+* V5.14 ÔªËØ²ãÊµÏÖ£º¼¸ºÎÊ§Ð§¼à¶½Æ÷
 *
-* ÊäÈëÊÇ track.c Ã¿Ö¡ËãºÃµÄ¿ª¿Ú¹Û²âÁ¿£¬Êä³öÊÇÒ»¸ö element_guidance_t¡£
-* Õû·Ý´úÂëÖ»ÓÐÈý¸ö×´Ì¬¡¢Á½Ìõ±ß£¨½øÈë / ÍË³ö£©£¬Ã»ÓÐ·ÖÐÎ×´µÄÅÐ¾Ý£¬Ò²Ã»ÓÐ¹Ì¶¨×ªÏòÖµºÍÑÓÊ±¡£
+* ÊäÈë£ºtrack.c Ã¿Ö¡ËãºÃµÄ¹Û²âÁ¿£¨open_rows / open_near / open_white /
+*       track_left_src / track_right_src / w_fit£©£¬ÒÔ¼° control.c µÄ running¡£
+* Êä³ö£ºelement_guidance_t£¨Ö»º¬ active / state / type / dir / base_scale / hold_valid£©¡£
+* ±¾ÎÄ¼þ²»Ð´ÈÎºÎ track_* ¹Û²âÁ¿£¬Ò²²»¸ÄÖÐÏß¡£
 ********************************************************************************************************************/
 
 element_guidance_t element_guidance;
@@ -13,47 +16,141 @@ static uint32 el_last_frame   = 0;                              // Í¬Ò»Ö¡Ö»´¦ÀíÒ
 static uint8  el_state        = ELEMENT_STATE_NONE;
 static uint8  el_type         = ELEMENT_TYPE_NONE;
 static int8   el_dir          = 0;
-static int16  el_side_votes   = 0;                              // ¿ª¿ÚÆ«ÏòµÄÀÛ¼ÆÍ¶Æ±
-static uint32 el_state_ms     = 0;                              // ½øÈëµ±Ç°×´Ì¬µÄÊ±¿Ì
-static uint32 el_seen_ms      = 0;                              // ×î½üÒ»´Î"¿ª¿Ú´æÔÚ"µÄÊ±¿Ì
+static uint32 el_state_ms     = 0;                              // ½øÈëµ±Ç°´°¿ÚµÄÊ±¿Ì
 static uint32 el_pending_ms   = 0;                              // ºòÑ¡Æðµã
 static uint8  el_pending      = 0;
 static uint32 el_last_exit_ms = 0;
+static uint32 el_clear_since  = 0;                              // ¼¸ºÎ¿ªÊ¼»Ö¸´µÄÊ±¿Ì
+static uint8  el_last_running = 0;
+static uint8  el_lost_l       = 0;                              // ´øÄÚ×ó±ß½ç"·ÇÊµ²â"ÐÐÊý
+static uint8  el_lost_r       = 0;                              // ´øÄÚÓÒ±ß½ç"·ÇÊµ²â"ÐÐÊý
 
 //-------------------------------------------------------------------------------------------------------------------
-// º¯Êý¼ò½é     ±¾Ö¡ÊÇ·ñ´¦ÓÚ¿ª¿Ú
-// ·µ»Ø²ÎÊý     uint8            1 = ¿ª¿Ú³ÉÁ¢
-// ±¸×¢ÐÅÏ¢     Á½¸öÌõ¼þ¶¼ÒªÂú×ã£ºÕÅ¿ªÐÐÊý¹»¶à£¬ÇÒÆäÖÐÓÐÒ»²¿·ÖÂäÔÚ½ü¶Ë¡£
-//              Ö»¿´ÕÅ¿ª×ÜÐÐÊý»á°Ñ"Ô¶´¦±³¾°Ò»Æ¬ÁÁ"µ±³É¿ª¿Ú£¨»·µºÄÇ 4 Ö¡Õý³£Â·Ãæ¾ÍÊÇÕâÑù½øÀ´µÄ£©£¬
-//              ÒªÇó½ü¶ËÒ²ÓÐÕÅ¿ª£¬²ÅµÈÓÚ"³µÒÑ¾­¿ªµ½¿ª¿Ú¸úÇ°"¡£
+// º¯Êý¼ò½é     Í³¼Æ y in [ELEMENT_BAND_LO_ROW, ELEMENT_BAND_HI_ROW] ÄÚÁ½²à±ß½ç"·ÇÊµ²â"µÄÐÐÊý
+// ±¸×¢ÐÅÏ¢     ÕâÊÇ±¾°æ×î¹Ø¼üµÄ¹Û²âÁ¿¡£28 cm »úÎ»ÏÂ element band ÉÏ½ç 80 ÊÇÓ²Ô¼Êø£º
+//              w(y)=1390*(y+27)/1000£¬y>81 Ê±Ä£ÐÍ¿íÒÑ³¬¹ý 188£¬±ß½ç²»¿ÉÄÜ¿É¼û¡£
+//              ¾É°æ open_rows Ö»ÈÏ"¿í >=125% Ä£ÐÍ"»òÕûÐÐ°×£¬µ¥²àÕûÆ¬Ìù±ß£¨¿í²»¹»£©
+//              »á±»Â©µô£»ÓÃ track_*_src != TRACK_EDGE_MEASURED ²Å¸ÇµÃ×¡ÕâÖÖÇé¿ö¡£
 //-------------------------------------------------------------------------------------------------------------------
-static uint8 el_open_present (void)
+static void el_band_scan (void)
 {
-    return (uint8)((track_open_rows >= ELEMENT_OPEN_ROWS) &&
-                   (track_open_near >= ELEMENT_OPEN_NEAR_ROWS));
+    uint8 y;
+    uint8 lost_l = 0;
+    uint8 lost_r = 0;
+
+    for(y = ELEMENT_BAND_LO_ROW; y <= ELEMENT_BAND_HI_ROW; y ++)
+    {
+        if(TRACK_EDGE_MEASURED != track_left_src[y])
+        {
+            lost_l ++;
+        }
+        if(TRACK_EDGE_MEASURED != track_right_src[y])
+        {
+            lost_r ++;
+        }
+    }
+    el_lost_l = lost_l;
+    el_lost_r = lost_r;
 }
 
-static void el_enter (uint8 state, uint32 now_ms)
+//-------------------------------------------------------------------------------------------------------------------
+// º¯Êý¼ò½é     ±¾Ö¡ÊÇ·ñ´¦ÓÚ"¼¸ºÎÊ§Ð§"£¨ÔªËØÈë¿ÚµÄÈýÌõÓ²ÐÅºÅ£©
+// ·µ»Ø²ÎÊý     uint8            1 = Ê§Ð§³ÉÁ¢
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 el_invalid_present (void)
 {
-    el_state      = state;
-    el_state_ms   = now_ms;
-    el_seen_ms    = now_ms;
-    el_side_votes = 0;
-    el_pending    = 0;
-    if(ELEMENT_STATE_OPEN == state)
+    // A) ¿ª¿Ú´øÄÚÕÅ¿ªÐÐÊý¹»£¬ÇÒ½ü¶ËÒ²ÓÐ ¡ª¡ª Ô­À´µÄÅÐ¾Ý£¬Ê®×ÖÈë¿Ú¿¿Ëü
+    if((track_open_rows >= ELEMENT_OPEN_ROWS) && (track_open_near >= ELEMENT_OPEN_NEAR_ROWS))
     {
-        el_type = ELEMENT_TYPE_OPEN;                            // ·ÖÀàµÈÍË³öÊ±ÔÙ¶¨
+        return 1;
+    }
+    // B) ½ü¶ËÕûÐÐ°×»¯³öÏÖ ¡ª¡ª Ê®×Ö/»·µº"°×º£"µÄÆðµã
+    if(track_open_white >= ELEMENT_WHITE_ROWS)
+    {
+        return 1;
+    }
+#if ELEMENT_INVALID_TRIGGER
+    // C) ±¾Ö¡¼¸ºõÃ»ÓÐË«±ßÊµ²âÐÐ£¬ÇÒÕû²à±ß½ç¶ªÊ§ ¡ª¡ª »·µºÈë¿Ú×îÏÈ³öÏÖµÄÐÅºÅ
+    if(track_debug_w_fit <= ELEMENT_WFIT_INVALID)
+    {
+        if((el_lost_l >= ELEMENT_SIDE_LOST_ROWS) || (el_lost_r >= ELEMENT_SIDE_LOST_ROWS))
+        {
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// º¯Êý¼ò½é     ±¾Ö¡¼¸ºÎÊÇ·ñÒÑ»Ö¸´£¨ÍË³öÅÐ¾Ý£©
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 el_recovered (void)
+{
+    if(track_debug_w_fit < ELEMENT_EXIT_WFIT)   { return 0; }
+    if(track_open_rows > ELEMENT_EXIT_OPEN_ROWS){ return 0; }
+    if(track_open_white > 0)                    { return 0; }
+    if(el_lost_l > ELEMENT_EXIT_LOST_ROWS)      { return 0; }
+    if(el_lost_r > ELEMENT_EXIT_LOST_ROWS)      { return 0; }
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// º¯Êý¼ò½é     ½øÈëË²¼äËø¶¨ÐÎ×´Óë·½Ïò
+// ±¸×¢ÐÅÏ¢     Á½²à´øÄÚ¶ªÊ§ÐÐ¶¼¹»¡¢ÇÒÊýÁ¿½Ó½ü -> CROSS£»
+//              ·ñÔò°´¶ªµÃ¶àµÄÒ»²àÅÐ RING£¬·½Ïò = ¸Ã²à£¨+1 ÓÒ / -1 ×ó£©¡£
+//-------------------------------------------------------------------------------------------------------------------
+static void el_classify (void)
+{
+    uint8 both = (uint8)((el_lost_l >= ELEMENT_SIDE_LOST_ROWS) &&
+                         (el_lost_r >= ELEMENT_SIDE_LOST_ROWS));
+    uint8 diff = (uint8)((el_lost_l > el_lost_r) ? (el_lost_l - el_lost_r) : (el_lost_r - el_lost_l));
+
+    if((0 != both) && (diff <= ELEMENT_CROSS_BIAS_ROWS))
+    {
+        el_type = ELEMENT_TYPE_CROSS;
         el_dir  = 0;
+    }
+    else
+    {
+        el_type = ELEMENT_TYPE_RING;
+        el_dir  = (int8)((el_lost_r >= el_lost_l) ? 1 : -1);
     }
 }
 
+//-------------------------------------------------------------------------------------------------------------------
+// º¯Êý¼ò½é     ½øÈëÔªËØ´°¿Ú
+//-------------------------------------------------------------------------------------------------------------------
+static void el_enter (uint32 now_ms)
+{
+    el_classify();
+
+    /* V5.15 ÈÚºÏ: ÅÐµ½»·µº¾Í°Ñ²Î¿¼ÊµÏÖµÄ°ËÌ¬×´Ì¬»úµã»ð, ÈÃËü½Ó¹Ü²¹Ïß;
+       ²Î¿¼ÊµÏÖ×Ô¼ºµÄÈë¿ÚÅÐ¾Ý(ret_cross ¶ÏµãÈýÁ¬ÅÐ)ÔÚÊµ³µÖ¡ÉÏÃ»Âú×ã¹ý, µ«°ËÌ¬ºÍ²¹ÏßÊÇºÃµÄ¡£ */
+#if ELEMENT_REF_FUSE
+    if(ELEMENT_TYPE_RING == el_type)
+    {
+        element_ref_ring_force(el_dir);
+    }
+#endif
+
+    el_state       = (ELEMENT_TYPE_CROSS == el_type) ? (uint8)ELEMENT_STATE_OPEN : (uint8)ELEMENT_STATE_RING;
+    el_state_ms    = now_ms;
+    el_pending     = 0;
+    el_clear_since = 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// º¯Êý¼ò½é     ÍË³öÔªËØ´°¿Ú
+//-------------------------------------------------------------------------------------------------------------------
 static void el_exit (uint32 now_ms, uint8 type)
 {
     el_type         = type;
     el_state        = ELEMENT_STATE_NONE;
     el_state_ms     = now_ms;
     el_last_exit_ms = now_ms;
-    el_side_votes   = 0;
+    el_pending      = 0;
+    el_clear_since  = 0;
     el_dir          = 0;
 }
 
@@ -63,12 +160,14 @@ void element_reset (void)
     el_state        = ELEMENT_STATE_NONE;
     el_type         = ELEMENT_TYPE_NONE;
     el_dir          = 0;
-    el_side_votes   = 0;
     el_state_ms     = 0;
-    el_seen_ms      = 0;
     el_pending_ms   = 0;
     el_pending      = 0;
     el_last_exit_ms = 0;
+    el_clear_since  = 0;
+    el_last_running = 0;
+    el_lost_l       = 0;
+    el_lost_r       = 0;
 
     element_guidance.active     = 0;
     element_guidance.state      = ELEMENT_STATE_NONE;
@@ -76,83 +175,109 @@ void element_reset (void)
     element_guidance.dir        = 0;
     element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
     element_guidance.hold_valid = 0;
+    element_guidance.steer_bias = 0;
 }
 
 void element_init (void)
 {
     element_reset();
+    element_ref_init();                         // V5.15
 }
 
 void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
 {
     uint8 present;
+    uint8 recovered;
 
-    // Í¬Ò»Ö¡ÖØ¸´µ÷ÓÃÖ±½Ó·µ»Ø£¨Ö÷Ñ­»·Àï track_process Ö®ºóÖ»µ÷Ò»´Î£¬ÕâÀïÖ»ÊÇ±£ÏÕ£©
+    // Í¬Ò»Ö¡Ö»´¦ÀíÒ»´Î£¨Ö÷Ñ­»·ÔÚ track_process Ö®ºóÖ»µ÷ÓÃÒ»´Î£¬ÕâÀïÖ»ÊÇ±£ÏÕ£©
     if((0 != el_last_frame) && (frame_id == el_last_frame))
     {
         return;
     }
     el_last_frame = frame_id;
 
-    present = el_open_present();
-
-    // V5.4.5: »·µº×´Ì¬»ú(track_ring_phase)½Ó¹ÜÊ±, ÔªËØ²ãÖ»¸ºÔð½µËÙ;
-    //   ÅÐ±ð/À­ÏßÈ«ÔÚ track.c µÄ»·µº×´Ì¬»úÀï, ÕâÀï²»ÔÙ°´¿ª¿ÚÁ¿ÅÐ OPEN/RING, Ò²²»ÔÙ±£³Ö×ªÏò.
-    if(TRACK_RING_NONE != track_ring_phase)
+    //------------------------------------------------ V5.15 »·µº£º²Î¿¼ÊµÏÖÓÅÏÈ ------------------------------------------------
+    // element_ref.c£¨LiuSoso2007¡¶Camera.c¡·ÒÆÖ²£©ÒÑ¾­È·ÈÏ½øÈë»·µºÊ±£¬×ªÏò/²¹ÏßÓÉËü½Ó¹Ü£¬
+    // ÔªËØ²ãÖ»¸ºÔð"ËÙ¶È + ±£³Ö×ªÏò"£»Ê®×ÖÈÔ×ßÏÂÃæµÄ V5.14 ¼¸ºÎÊ§Ð§ÅÐ¾Ý¡£
+    if(0 != element_ref_ring_active())
     {
-        el_state        = ELEMENT_STATE_NONE;
-        el_type         = ELEMENT_TYPE_RING;
-        el_pending      = 0;
+        uint8 ref_phase = element_ref_ring_phase();
+
+        // »·µº´°¿ÚÓÉ element_ref ÓµÓÐ£ºV5.14 ×Ô¼ºµÄ´°¿ÚÔÚÕâÀï±ØÐëÇåµô£¬
+        // ·ñÔò»·µº½áÊøºó V5.14 µÄ 12 s ´°¿Ú»¹»á°ÑËÙ¶ÈÑ¹ÔÚ 85%¡£
+        el_state       = ELEMENT_STATE_NONE;
+        el_type        = ELEMENT_TYPE_RING;
+        el_dir         = element_ref_ring_dir();
+        el_pending     = 0;
+        el_clear_since = 0;
         el_last_exit_ms = now_ms;
+
+        element_guidance.state = ELEMENT_STATE_RING;
+        element_guidance.type  = el_type;
+        element_guidance.dir   = el_dir;
+
         if(0 != running)
         {
+            switch(ref_phase)
+            {
+                case EREF_RING_CONFIRM:
+                case EREF_RING_APPROACH:
+                case EREF_RING_ENTRY:
+                    element_guidance.base_scale = 70;           // ²Î¿¼ÊµÏÖ£ºÈë»·Èý¶Î¼õËÙ 70%
+                    break;
+                case EREF_RING_RECOVERY:
+                    element_guidance.base_scale = 95;
+                    break;
+                default:                                        // INSIDE / EXIT1 / EXIT2
+                    element_guidance.base_scale = 85;
+                    break;
+            }
             element_guidance.active     = 1;
-            element_guidance.state      = ELEMENT_STATE_RING;
-            element_guidance.type       = ELEMENT_TYPE_RING;
-            element_guidance.dir        = track_ring_dir;
-            element_guidance.base_scale = ELEMENT_RING_BASE_SCALE;
+            element_guidance.hold_valid = element_ref_should_hold();
+            element_guidance.steer_bias = element_ref_steer_bias();   /* V5.15: »·µºÖ±½Ó¸ø×ªÏòÆ«ÖÃ */
+            el_last_running             = 1;
+            el_last_exit_ms             = now_ms;
         }
         else
         {
             element_guidance.active     = 0;
-            element_guidance.state      = ELEMENT_STATE_NONE;
-            element_guidance.type       = ELEMENT_TYPE_NONE;
-            element_guidance.dir        = 0;
             element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
+            element_guidance.hold_valid = 0;
+            element_guidance.steer_bias = 0;
+            el_last_running             = 0;
         }
+        return;
+    }
+
+    el_band_scan();
+    present   = el_invalid_present();
+    recovered = el_recovered();
+
+    // Ã»ÔÚÅÜ£ºÇå´°¿Ú + ¼ÇÀäÈ´£¬·ÀÖ¹Í£³µ/Æð²½Ë²¼äÎó´¥·¢
+    if(0 == running)
+    {
+        if(ELEMENT_STATE_NONE != el_state)
+        {
+            el_exit(now_ms, el_type);
+        }
+        el_pending      = 0;
+        el_last_running = 0;
+        el_last_exit_ms = now_ms;
+
+        element_guidance.active     = 0;
+        element_guidance.state      = ELEMENT_STATE_NONE;
+        element_guidance.type       = ELEMENT_TYPE_NONE;
+        element_guidance.dir        = 0;
+        element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
         element_guidance.hold_valid = 0;
         return;
     }
 
-    // V5.7: Ê®×Ö×´Ì¬»ú(track_cross_phase)½Ó¹ÜÊ±, ÔªËØ²ãÖ±½ÓÈÃÎ»¡£
-    //   ²»ÔÙ°´¿ª¿ÚÁ¿ÅÐ OPEN/RING, Ò²²»ÔÙ°´ 250 ms °ÑÊ®×Ö¹éµµ³É RING
-    //   ¡ª¡ª 11-29 Êµ²â cross_28cm_1 ÄÜÁ¬¿ª 62 Ö¡(1.24 s), Ô¶³¬Ç° RING ÃÅ¼÷, Ê®×Ö±ØÈ»±»ÅÐ³É»·µº¡£
-    //   ±êÇ©¹Ì¶¨¼Ç CROSS, ËÙ¶ÈÓÃ ELEMENT_CROSS_BASE_SCALE, ×ªÏòÍêÈ«½»¸ø track.c ¹æ»®µÄ´©Ô½Â·¾¶¡£
-    if(TRACK_CROSS_NONE != track_cross_phase)
+    // Æð²½ÑØ£º¸øÒ»¶ÎÀäÈ´£¬±ÜÃâµÚÒ»Ö¡¾Í½Ó¹Ü
+    if(0 == el_last_running)
     {
-        el_state        = ELEMENT_STATE_NONE;
-        el_type         = ELEMENT_TYPE_CROSS;
-        el_pending      = 0;
-        el_side_votes   = 0;
-        el_last_exit_ms = now_ms;                               // ÍË³öºó×ßÕý³£ÀäÈ´, ·À³ö¿ÚÓà²¨ÖØ´¥·¢
-        if(0 != running)
-        {
-            element_guidance.active     = 1;
-            element_guidance.state      = ELEMENT_STATE_OPEN;
-            element_guidance.type       = ELEMENT_TYPE_CROSS;
-            element_guidance.dir        = 0;
-            element_guidance.base_scale = ELEMENT_CROSS_BASE_SCALE;
-        }
-        else
-        {
-            element_guidance.active     = 0;
-            element_guidance.state      = ELEMENT_STATE_NONE;
-            element_guidance.type       = ELEMENT_TYPE_NONE;
-            element_guidance.dir        = 0;
-            element_guidance.base_scale = ELEMENT_NONE_BASE_SCALE;
-        }
-        element_guidance.hold_valid = 0;
-        return;
+        el_last_running = 1;
+        el_last_exit_ms = now_ms;
     }
 
     if(ELEMENT_STATE_NONE == el_state)
@@ -169,74 +294,61 @@ void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
         {
             el_pending    = 1;
             el_pending_ms = now_ms;
-            el_type       = ELEMENT_TYPE_NONE;                  // »¹Ã»È·ÈÏ£¬±êÇ©Çå¿Õ
         }
-        else if((now_ms - el_pending_ms) >= ELEMENT_OPEN_CONFIRM_MS)
+        else if((now_ms - el_pending_ms) >= ELEMENT_CONFIRM_MS)
         {
-            el_enter(ELEMENT_STATE_OPEN, now_ms);
+            el_enter(now_ms);
         }
     }
     else
     {
-        if(0 != present)
+        uint32 max_ms = (ELEMENT_TYPE_CROSS == el_type) ?
+                        (uint32)ELEMENT_CROSS_MAX_MS : (uint32)ELEMENT_RING_MAX_MS;
+
+        if(0 != recovered)
         {
-            el_seen_ms = now_ms;
-            el_side_votes += (int16)track_open_side;
-
-            if((ELEMENT_STATE_OPEN == el_state) &&
-               ((now_ms - el_state_ms) >= ELEMENT_RING_ENTER_MS))
+            if(0 == el_clear_since)
             {
-                // ¿ª¿Ú³Å¹ýÃÅ¼÷¾ÍÊÇ»·µº£ºÊ®×ÖµÄ¿ª¿ÚÊÇ´©¹ýÈ¥¾Í±ÕºÏµÄ£¬³Å²»×¡ 250 ms¡£
-                // ·½ÏòÖ»ÊÇË³´ø¼ÇÏÂÀ´µÄ£¬Æ±Êý²»¹»¾Í¼Ç 0£¬²»Ó°Ïì½µËÙ/¼ÌÐø±£³ÖÕâÐ©¶¯×÷¡£
-                if(el_side_votes >= ELEMENT_RING_SIDE_VOTES)       { el_dir = 1; }
-                else if(el_side_votes <= -ELEMENT_RING_SIDE_VOTES) { el_dir = -1; }
-                else                                              { el_dir = 0; }
-
-                el_state = ELEMENT_STATE_RING;
-                el_type  = ELEMENT_TYPE_RING;
+                el_clear_since = now_ms;
+            }
+            if((now_ms - el_clear_since) >= ELEMENT_EXIT_CLEAR_MS)
+            {
+                el_exit(now_ms, el_type);
             }
         }
         else
         {
-            uint32 clear = (ELEMENT_STATE_RING == el_state) ?
-                           (uint32)ELEMENT_RING_CLEAR_MS : (uint32)ELEMENT_OPEN_CLEAR_MS;
-
-            if((now_ms - el_seen_ms) >= clear)
-            {
-                // ¿ª¿Ú±ÕºÏÁË£º¿ªµÃ¶ÌµÄÊÇÊ®×Ö/Í¨¹ýÐÍ¿ª¿Ú£¬¿ªµÃ¾ÃµÄÊÇ»·µº
-                el_exit(now_ms, (ELEMENT_STATE_RING == el_state) ?
-                               (uint8)ELEMENT_TYPE_RING : (uint8)ELEMENT_TYPE_CROSS);
-            }
+            el_clear_since = 0;
         }
 
-        // Ê±¼äÉÏÏÞ£ºÈÎºÎÇé¿öÏÂ¶¼²»ÐíÎÞÏÞ½Ó¹Ü
-        if((ELEMENT_STATE_NONE != el_state) &&
-           ((now_ms - el_state_ms) >= ELEMENT_RING_MAX_MS))
+        if((ELEMENT_STATE_NONE != el_state) && ((now_ms - el_state_ms) >= max_ms))
         {
-            el_exit(now_ms, (ELEMENT_STATE_RING == el_state) ?
-                           (uint8)ELEMENT_TYPE_RING : (uint8)ELEMENT_TYPE_OPEN);
+            el_exit(now_ms, el_type);                           // ³¬Ê±¶µµ×£¬¾ø²»ÎÞÏÞ½Ó¹Ü
         }
     }
 
-    //------------------------------------------------ Êä³ö ------------------------------------------------
+    //------------------------------------------------ ·¢²¼ ------------------------------------------------
+    element_guidance.steer_bias = 0;                         /* ·Ç»·µºÒ»ÂÉ²»¸øÆ«ÖÃ */
     element_guidance.state = el_state;
     element_guidance.type  = el_type;
     element_guidance.dir   = el_dir;
 
-    if((ELEMENT_STATE_NONE != el_state) && (0 != running))
+    if(ELEMENT_STATE_NONE != el_state)
     {
         element_guidance.active = 1;
-        // V5.4.4 °×Ìì: ²»ÔÙËø×ªÏò. ¿ª¿ÚÀïµÄÖÐÏßÓÉ track.c µÄ track_fill_open_mid() ±£Ö¤Á¬Ðø,
-        // ÔªËØ²ãÖ»¸ºÔð½µËÙ; ×ªÏòÍêÈ«½»¸ø¿ØÖÆÂÉ(Ëø×ªÏòÒÑÊµ²âÈý´ÎÊ§°Ü).
-        if(ELEMENT_STATE_RING == el_state)
+        if(ELEMENT_TYPE_CROSS == el_type)
         {
-            element_guidance.base_scale = ELEMENT_RING_BASE_SCALE;
+            element_guidance.base_scale = ELEMENT_CROSS_BASE_SCALE;
+            // 2026-12-03 Êµ³µ£º²¹ÏßÊÇ¶ÔµÄ£¬µ«"¶³½á½øÈëË²¼äµÄ×ªÏò"»áÈÃÐ±ÈëÊ®×ÖÒ»Ö±¹Õ
+            //   £¨½øÈëÄÇÒ»¿Ì¶æ½Ç·Ç 0 -> Õû¸öÊ®×Ö¶¼±£³ÖÕâ¸ö¶æ½Ç£¬²¹Ïß¶ÔÒ²²»Àí£©¡£¸Ä³É¸ú²¹Ïß×ß£»
+            //   ÕæÕý¶ªÏßÊ± control.c µÄÔªËØ LOST ·ÖÖ§ÈÔ»á±£³Ö×ªÏò + 60% ËÙ¶È¡£
+            element_guidance.hold_valid = 0;
         }
         else
         {
-            element_guidance.base_scale = ELEMENT_OPEN_BASE_SCALE;
+            element_guidance.base_scale = ELEMENT_RING_BASE_SCALE;
+            element_guidance.hold_valid = 0;                    // »·µº£º½»¸øµ¥±ß²¹ÏßÌùµº×ß
         }
-        element_guidance.hold_valid = 0;
     }
     else
     {

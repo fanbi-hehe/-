@@ -5,6 +5,7 @@
 ********************************************************************************************************************/
 
 #include "code/track.h"
+#include "code/element_ref.h"                 // V5.15: 参考实现环岛移植
 #include <string.h>
 
 //====================================================处理结果========================================================
@@ -1870,6 +1871,7 @@ void track_clear (void)
     track_open_side    = 0;
     track_ring_reset();                         // V5.4.5
     track_cross_reset();                        // V5.7
+    element_ref_init();                         // V5.15: 环岛参考实现状态清零
 }
 
 
@@ -1897,7 +1899,19 @@ static uint8  track_ring_confirm   = 0;         // 连续确认帧数
 static uint8  track_running        = 0;         // 只在 RUN 时推进状态机(停车不误判)
 static uint8  track_ring_gap_gone  = 0;         // 入环开口消失的连续帧数
 
-void track_set_running (uint8 running) { track_running = running; }
+void track_set_running (uint8 running)
+{
+    if((0U != running) && (0U == track_running))
+    {
+        /* V5.16: 每次发车都从干净的元素状态开始. 否则上次停在环内时 s_rings/相位会留着,
+           新一次发车会带着 INSIDE 的转向偏置跑, 还会用旧相位去判 EXIT1.
+           (2026-12-04 实车: 13:04:26 重启后 3 帧就假进 EXIT1/EXIT2) */
+        track_ring_reset();
+        track_cross_reset();
+        element_ref_init();
+    }
+    track_running = running;
+}
 
 void track_ring_reset (void)
 {
@@ -2899,6 +2913,12 @@ void track_process (void)
 #if TRACK_GEOM_ENABLE
     track_geom_scan();                          // V5.12: 原始白段几何特征(只观察, 不改中线/控制)
 #endif
+    // V5.15: 参考实现环岛（LiuSoso2007 Camera.c 移植）——必须在 track_deviation() 之前
+    //   改 mid_fixed，否则补出来的中线不影响转向（旧版环岛“判对了也不拐”的根因）
+    if(0 != track_running)
+    {
+        element_ref_process();
+    }
     track_ring_process();                       // V5.4.5: 环岛拐点+状态机+拉线(只改 mid_fixed)
     track_limit_slew();
     track_smooth_mid();

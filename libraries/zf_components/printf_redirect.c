@@ -34,6 +34,7 @@
 ********************************************************************************************************************/
 
 #include "printf_redirect.h"
+#include "code/link_wifi.h"
 
 
 #if PRINTF_OUTPUT_TYPE == 0
@@ -46,6 +47,9 @@
 int fputc(int ch, FILE *stream)
 {
     uart_write_byte(PRINTF_USE_UART, (char)ch);
+#if LINK_WIFI_ENABLE
+    link_text_putc((uint8)ch);          /* mirror to the 0x30 text channel (CPU1 sends it) */
+#endif
 
     return (ch);
 }

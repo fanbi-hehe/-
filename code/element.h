@@ -1,27 +1,36 @@
 /*********************************************************************************************************************
-* 文件名称          element
-* 功能说明          元素层：把"这一帧的赛道几何还成不成立"翻译成"现在能不能信任中线"的引导量
-* 硬件平台          TC264D 逐飞主板 V2.6 + 总钻风 MT9V03X（188x120 灰度）
+* 文件名            element
+* 功能说明          元素层 V5.14：几何失效监督器（十字 / 环岛）
+* 硬件平台          TC264D 逐飞 V2.6 + 总钻风 MT9V03X（188x120 灰度）
 *
-* 为什么要这么切
-*   2026-11-26 之前的三版实现（V5.3 方案、V5.4 状态机、V5.6 观测层）都在做同一件事：
-*   用单帧形状去判"这是十字还是环岛"。三版都没活下来，原因不是代码写错，而是判据本身不成立：
-*   看 17 帧实拍（环岛 9 帧、十字 8 帧）就知道，车真正进到元素里以后，画面是一片白，
-*   十字和环岛在单帧上给的是同一种东西——"没有两条边"。见 data/20261128_环岛与十字/README.md。
+* 为什么重写（2026-12-03）
+*   旧版（V5.4.4）用"开口持续 250 ms 就归档成环岛"分形状，实车上不成立：
+*   十字入口开口实测 62 帧 ≈ 1.24 s，必然被判成 RING；而 28 cm 机位下真正
+*   先出现的入口信号（单侧边界整片丢失 / w_fit 掉到 0 / 近端白化）反而被
+*   open_rows 的 125% 宽度判据整段漏掉 —— 2026-12-03 干净图传录像里，环岛
+*   入口右边界带内已经贴边 61 行，open_rows 还是 0。
 *
-* 本版的出发点
-*   元素真正伤害控制链的地方是：几何失效时中线是被"补"出来的，而补线用的半宽也是错的，
-*   于是 dev 一路漂到画面边缘（15 圈 telemetry 里环岛那圈 dev 打满 -94），控制器跟着它打死方向。
-*   所以元素层第一步不是分类，而是承认"现在看不见，别信数"：
-*     OPEN  几何失效，方向盘保持进入时的样子，降速，不做新修正；
-*     RING  失效持续够久，说明已经进去了，降速，但中线继续用真实单边补线（那才是绕环的路）。
-*   分类（十字 / 环岛）只在退出时按"开了多久"归档，用于复盘和后续动作，不参与当下决策。
+* 这一版的判据（全部来自 2026-12-03 干净图传录像）
+*   入口 = 三条硬信号之一，持续 ELEMENT_CONFIRM_MS 才接管：
+*     A) open_rows >= ELEMENT_OPEN_ROWS 且 open_near >= ELEMENT_OPEN_NEAR_ROWS
+*     B) open_white >= ELEMENT_WHITE_ROWS（近端整行白化出现）
+*     C) w_fit <= ELEMENT_WFIT_INVALID 且带内单侧丢失行 >= ELEMENT_SIDE_LOST_ROWS
+*   形状/方向只在进入瞬间锁一次（之后不改，避免中途翻脸）：
+*     两侧带内丢失行都够且数量接近 = CROSS；
+*     单侧先丢 = RING，方向 = 丢得多的一侧（+1 右 / -1 左）。
+*   执行：
+*     CROSS -> hold_valid=1（保持进入时的转向，直着穿过去）+ 95% 速度
+*     RING  -> hold_valid=0（不保持，让 track.c 的单边补线贴着岛边走）+ 85% 速度
+*     两者都靠 control.c 已有的"元素窗口内 LOST 不刹车（base x 0.60）"接管，
+*     这是十字不停在路口中间的关键（2026-11-29 实测 4/8 帧 control_valid=0）。
+*   退出：w_fit>=70、open_rows<=2、open_white==0、两侧带内丢失<=8 行，
+*         连续保持 ELEMENT_EXIT_CLEAR_MS；或超过窗口上限（CROSS 5 s / RING 12 s）。
 *
-* 与其它模块的边界
-*   观测：code/track.c 的 track_open_rows / track_open_near / track_open_pct / track_open_side。
-*   判决：本文件，只做时间维的确认/退出，不碰 track_* 的观测值。
-*   执行：control.c 读 element_guidance，只做两件事——按 base_scale 降速、按 hold_valid 保持转向。
-*   优先级：低于硬件 FAULT 与 TRACK_PATH_LOST，高于普通循迹。
+* 调参入口（改宏重新编译）：
+*   误触多   -> 抬 ELEMENT_OPEN_ROWS / 抬 ELEMENT_CONFIRM_MS / 关 ELEMENT_INVALID_TRIGGER
+*   入口漏检 -> 降 ELEMENT_OPEN_ROWS / 降 ELEMENT_CONFIRM_MS / 抬 ELEMENT_WFIT_INVALID
+*   出不去   -> 降 ELEMENT_EXIT_CLEAR_MS / 抬高 ELEMENT_EXIT_WFIT 或 ELEMENT_EXIT_LOST_ROWS
+* 观测依据与逐帧数据：docs/记录/20261203_元素层V514.md
 ********************************************************************************************************************/
 
 #ifndef _ELEMENT_H_
@@ -30,66 +39,69 @@
 #include "code/track.h"
 
 /* -------------------------------------------------------------------------
- * 2026-12-02：元素层总开关（先关掉，元素后续单独重构后再开）
- *   0 = 完全关闭：cpu0_main.c 不再调用 element_update()，element_guidance 恒为
- *       "无元素"（active=0 / state=NONE / base_scale=100），控制链回到纯循迹；
- *       日志 `el` 列将恒为 0，`open_rows/open_pct/open_run` 仍照常记录（观测不受影响）。
- *   1 = 恢复原有 OPEN / RING / CROSS 状态机（行为见下方历史说明）。
- * 关闭依据：2026-12-02 实测 90° 弯处 open_pct=250%（判据 125%），limit_reason=5 出现 25 帧、
- *   el active 置 1，弯道被假开口持续折速，提速数据无法归因。
- *   见 docs/记录/20261202_S0基线复测.md 与 待修改清单 K15 / I 节。
+ * 元素层总开关
+ *   0 = 完全关闭（cpu0_main.c 不调用 element_update()，行为等同旧基线）
+ *   1 = 打开 V5.14 监督器
+ * 注意：track.c 内部的 TRACK_RING_ENABLE / TRACK_CROSS_ENABLE 仍然保持 0，
+ *       这一版不画虚拟路径，只做"降速 + 保持转向 + LOST 不刹车"三件事。
  * ------------------------------------------------------------------------- */
-#define ELEMENT_ENABLE              (0)
+#define ELEMENT_ENABLE              (1)
+
+/* V5.15 融合开关: 1 = V5.14 判到环岛就点火参考实现八态
+   2026-12-03 实测 V5.14 会把十字/整片白判成 RING(cross4 f108 dir+1, f773 dir-1),
+   直接融合会让车在十字里按环岛补线拐弯, 所以默认关; 等参考实现的入口判据在实车上通过再说。 */
+#define ELEMENT_REF_FUSE            (0)
 
 //====================================================1. 状态与类型=====================================================
-#define ELEMENT_STATE_NONE          (0U)        // 正常循迹
-#define ELEMENT_STATE_OPEN          (1U)        // 几何失效中，且尚未持续够久
-#define ELEMENT_STATE_RING          (2U)        // 几何失效持续够久，按绕环处理
+#define ELEMENT_STATE_NONE          (0U)        // 不在元素里
+#define ELEMENT_STATE_OPEN          (1U)        // 十字窗口（几何失效中）
+#define ELEMENT_STATE_RING          (2U)        // 环岛窗口（几何失效中）
 
 #define ELEMENT_TYPE_NONE           (0U)
-#define ELEMENT_TYPE_CROSS          (1U)        // 失效一闪而过：十字 / 通过型开口
-#define ELEMENT_TYPE_RING           (2U)        // 失效持续：环岛
-#define ELEMENT_TYPE_OPEN           (3U)        // 开着但没到可分类时长（或超时退出），只留档
+#define ELEMENT_TYPE_CROSS          (1U)        // 两侧同时失效 -> 十字/普通路口
+#define ELEMENT_TYPE_RING           (2U)        // 单侧先失效 -> 环岛
+#define ELEMENT_TYPE_OPEN           (3U)        // 保留：无法分类的通用开口
 
-//====================================================2. 判决参数=======================================================
-// 下面四个数字（行数 4、近端行 2、确认 40 ms、绕环门槛 250 ms）是 2026-11-29 用 17 帧实拍 + 26 帧负样本
-// 标出来的初值，不是最终值。命中率见 docs/记录/20261130_十字环岛识别.md 的表格。
-// 上车后先看 CSV 的 open_rows / open_pct 两列，若直道或 180° 也频繁触到 4 行，就把 ELEMENT_OPEN_ROWS 往上抬。
-#define ELEMENT_OPEN_ROWS           (4U)        // 至少这么多行张开
-#define ELEMENT_OPEN_NEAR_ROWS      (2U)        // 且其中至少这么多行落在近端(y >= TRACK_OPEN_NEAR_ROW)
-#define ELEMENT_OPEN_CONFIRM_MS     (40U)       // 连续满足多久才开始接管（2 帧）
-#define ELEMENT_OPEN_CLEAR_MS       (60U)       // 连续不满足多久算开口已闭合（3 帧）
-#define ELEMENT_RING_ENTER_MS       (250U)      // 开口持续超过此值仍未闭合 -> 认作环岛
-#define ELEMENT_RING_SIDE_VOTES     (3)         // 进 RING 还要求开口偏向连续同号（去掉对称大平面）
-#define ELEMENT_RING_CLEAR_MS       (100U)      // 环里开口闭合的确认时间（比十字长，防出口反复）
-#define ELEMENT_RING_MAX_MS         (4000U)     // 单个元素的总时长上限(从进入 OPEN 算起)；超时也退出, 不能无限接管
-                                                // 2026-11-29: 2500 太紧。元素内 LOST 时按 60% base 盲走,
-                                                // base=14 约 0.28 m/s -> 0.17 m/s, 2500 ms 只够 0.42 m,
-                                                // 而一个十字连进出口要 0.5~0.9 m。4 s 在同样速度下给到 0.68 m,
-                                                // base=20 时更宽裕。
-#define ELEMENT_COOLDOWN_MS         (300U)      // 退出后冷却，防止出口余波重新触发
+//====================================================2. 观测与判据=====================================================
+// "边界丢失"只在 y in [20,80] 统计：28 cm 机位下 w(y)=1390*(y+27)/1000 在
+// y≈81 就达到画面宽 188，y>81 的行按几何本来就该整行全白，统计进去没有判别力。
+#define ELEMENT_BAND_LO_ROW         (20U)
+#define ELEMENT_BAND_HI_ROW         (80U)
 
-//====================================================3. 引导量=========================================================
-// 只降速，不改转向值本身：
-//   十字里"保持进入时的转向"是对的（本来就要直着穿过去），
-//   环里反而必须让真实单边补线继续主导，强行限幅会让车转不够、贴着岛走。
-// 因此这里只有 base_scale 和 hold_valid 两个执行量。
-#define ELEMENT_OPEN_BASE_SCALE     (85U)       // OPEN 阶段基础速度百分比
-#define ELEMENT_RING_BASE_SCALE     (78U)       // RING 阶段基础速度百分比
-#define ELEMENT_CROSS_BASE_SCALE    (95U)       // V5.7: 十字穿越阶段基础速度百分比
-                                                //   十字是“直着穿过去”, 路径由 track.c 的 Hermite
-                                                //   主动给出, 不需要旧 OPEN 的 85% 保守值。
-                                                //   但第一次上车先留 5% 余量, 验证路径连续后再改 100。
+#define ELEMENT_OPEN_ROWS           (6U)        // A: band 内张开行数门槛
+#define ELEMENT_OPEN_NEAR_ROWS      (2U)        // A: 其中近端(y>=59)要有的行数
+#define ELEMENT_WHITE_ROWS          (6U)        // B: 近端整行白化的行数
+#define ELEMENT_WFIT_INVALID        (55U)       // C: w_fit 低于它算"本帧几乎没有双边实测行"
+#define ELEMENT_INVALID_TRIGGER     (1)         // C 开关；弯道误触多就改 0
+#define ELEMENT_SIDE_LOST_ROWS      (30U)       // 判定"整片丢失"的单侧带内行数
+#define ELEMENT_CROSS_BIAS_ROWS     (20U)       // 两侧丢失行数差 <= 它才算对称（=CROSS）
+                                                // 2026-12-03 实测：斜入十字 31/44 行、差 13，用 10 会误判成 RING
+
+#define ELEMENT_CONFIRM_MS          (300U)      // 连续满足多久才接管（50 fps 下 15 帧）
+#define ELEMENT_EXIT_WFIT           (70U)       // 退出：w_fit 要回到这个值以上
+#define ELEMENT_EXIT_OPEN_ROWS      (2U)        // 退出：open_rows 要降到这个值以下
+#define ELEMENT_EXIT_LOST_ROWS      (8U)        // 退出：单侧带内丢失行数要降到这个值以下
+#define ELEMENT_EXIT_CLEAR_MS       (500U)      // 退出：几何恢复要连续保持这么久
+#define ELEMENT_CROSS_MAX_MS        (5000U)     // 十字窗口上限
+#define ELEMENT_RING_MAX_MS         (12000U)    // 环岛窗口上限（低速整圈约 10~12 s）
+#define ELEMENT_COOLDOWN_MS         (800U)      // 退出后冷却，防止跨元素连续触发
+
+//====================================================3. 执行量=========================================================
+// 只给速度系数 + 是否保持转向；具体转向仍由 control.c 的转向环决定。
+#define ELEMENT_CROSS_BASE_SCALE    (95U)       // 十字：95% 速度，直着穿过去
+#define ELEMENT_RING_BASE_SCALE     (85U)       // 环岛：85% 速度，不压太狠（base20 -> 17）
+#define ELEMENT_OPEN_BASE_SCALE     (85U)       // 保留：通用开口
 #define ELEMENT_NONE_BASE_SCALE     (100U)
 
 typedef struct
 {
-    uint8 active;                               // 1 = 控制层按下面两个量执行
+    uint8 active;                               // 1 = 控制层按下面量执行
     uint8 state;                                // ELEMENT_STATE_xxx
-    uint8 type;                                 // ELEMENT_TYPE_xxx（实时标签 + 最近一次归档）
-    int8  dir;                                  // -1 开口在左, +1 开口在右, 0 不明
-    uint8 base_scale;                           // 基础速度百分比
-    uint8 hold_valid;                           // 1 = 保持进入时的转向，不做新的修正
+    uint8 type;                                 // ELEMENT_TYPE_xxx（进入时锁定的类型）
+    int8  dir;                                  // -1 开口在左 / +1 在右 / 0 对称
+    uint8 base_scale;                           // 目标速度百分比
+    uint8 hold_valid;                           // 1 = 保持进入时转向（十字）
+    int16 steer_bias;                           // 千分之转向比偏置（正=右转）。环岛八态直接给, 因为我们的机位补线只能把 dev 拉到 -20 左右, 不够转进环
 } element_guidance_t;
 
 extern element_guidance_t element_guidance;

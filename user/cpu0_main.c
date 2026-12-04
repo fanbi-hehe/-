@@ -38,6 +38,7 @@
 #include "code/track_view.h"
 #include "code/control.h"
 #include "code/element.h"
+#include "code/element_ref.h"
 #include "code/link_wifi.h"
 #include "IfxStm.h"
 #pragma section all "cpu0_dsram"
@@ -82,9 +83,9 @@ static uint32 vision_track_us_max = 0;
 static uint32 vision_backlog_events = 0;      // V5.4.2: 处理完一帧时又已有新帧等待的次数
 
 // V5.9.2: 实时状态流 (`#` 开/关). 每 LIVE_STREAM_DIV 帧打一行关键列, 供无线串口实时看 + 落盘.
-//   CSV 格式: S,t_ms,dev,turn_milli,base_out_x10,lookahead_row,limit_reason,path_state,d2
-//   约 35 B/行; DIV=2 (25 Hz) 约 0.9 kB/s, 占 115200 的 8%; DIV=1 (50 Hz) 约 1.8 kB/s.
-#define LIVE_STREAM_DIV     (2U)
+//   2026-12-03: 压缩为 7 列(去 lookahead/curv_d2, 加 open_rows) + DIV 2->4,
+//   那两列已经在示波器 50 Hz 上给了. 约 30 B/行, DIV=4 (12.5 Hz) 约 0.4 kB/s.
+#define LIVE_STREAM_DIV     (4U)
 static uint8 live_stream_on  = 0;
 static uint8 live_stream_div = 0;
 
@@ -94,75 +95,20 @@ static uint32 vision_ticks_to_us(uint32 ticks)
 }                            // Legacy comment omitted after encoding cleanup.
 
 
-/* V5.4.2: one-shot full-frame dump, 188x120 grayscale = 22,560 B.
- * The snapshot buffer lives in CPU1 DSPR: CPU0 DSPR already carries the 512-entry
- * control log and has no room for another 22 KB. CPU0 writes/reads it across SRI,
- * the same path view_request uses; the cost is irrelevant next to the ~2 s UART
- * transfer at 115200. TASKING-only pragma so the host build stays clean. */
-#if defined(__TASKING__)
-#pragma section all "cpu1_dsram"
-#endif
-static uint8 frame_dump_image[MT9V03X_IMAGE_SIZE];
-#if defined(__TASKING__)
-#pragma section all restore
-#endif
-
-/* Send the current complete camera frame over the debug UART.
- * IDLE only: one frame is ~22.5 KB, about 2 s at 115200 baud. */
-static void frame_dump_request (void)
-{
-    uint16 i;
-    uint32 sum = 0;
-    uint32 wait_ms;
-    const uint8 *src;
-
-    if(CTRL_IDLE != control_get_state())
-    {
-        printf("frame dump: stop first (IDLE only)\r\n");
-        return;
-    }
-
-    printf("frame dump: waiting for frame...\r\n");
-    wait_ms = system_tick_ms;
-    while(0 == mt9v03x_finish_flag)
-    {
-        if((system_tick_ms - wait_ms) > 500U)
-        {
-            printf("frame dump: no frame\r\n");
-            return;
-        }
-    }
-    mt9v03x_finish_flag = 0;
-
-    src = (const uint8 *)mt9v03x_image;
-    for(i = 0; i < MT9V03X_IMAGE_SIZE; i ++)
-    {
-        uint8 v = src[i];
-        frame_dump_image[i] = v;
-        sum += v;
-    }
-
-    printf("FRAME %u %u %lu\r\n", (unsigned)MT9V03X_W, (unsigned)MT9V03X_H,
-           (unsigned long)system_tick_ms);
-    debug_send_buffer(frame_dump_image, MT9V03X_IMAGE_SIZE);
-    printf("\r\nSUM %08lX\r\nEND\r\n", (unsigned long)sum);
-}
-
 // V5.9.2: 每 LIVE_STREAM_DIV 帧输出一行实时状态.
 static void live_stream_tick (void)
 {
     if(0 == live_stream_on) { return; }
     if(++ live_stream_div < LIVE_STREAM_DIV) { return; }
     live_stream_div = 0;
-    printf("S,%lu,%d,%d,%d,%u,%u,%u,%d\r\n",
+    printf("S,%lu,%d,%d,%d,%u,%u,%u\r\n",
            (unsigned long)system_tick_ms,
            (int)track_dev,
            (int)control_get_turn_milli(),
            (int)control_get_base_out(),
-           (unsigned)track_lookahead_row,
            (unsigned)control_get_limit_reason(),
            (unsigned)track_path_state,
-           (int)track_debug_curv_d2);
+           (unsigned)track_open_rows);
 }
 
 
@@ -200,7 +146,8 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base [/]=LA !=autoLA 4=frame 7=ext 8=ff 9=plan Z=log\r\n");
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA Z=log ?=elem ==ovl /*=steer "
+           "v=dump j=img b=base p=st i=thr #=live\r\n");
 
     while (TRUE)
     {
@@ -270,7 +217,9 @@ int core0_main(void)
         }
 
         // Legacy comment omitted after encoding cleanup.
-        if(debug_read_ring_buffer(&ch, 1))
+        /* UART and WiFi commands share this chain: WiFi bytes are queued by
+         * CPU1 (link_wifi.c) and popped here, one per main-loop pass. */
+        if(debug_read_ring_buffer(&ch, 1) || link_wifi_cmd_pop(&ch))
         {
             if((ch >= '0') && (ch <= '3'))
             {
@@ -441,10 +390,43 @@ int core0_main(void)
                 printf("live=%u div=%u\r\n", (unsigned)live_stream_on, (unsigned)LIVE_STREAM_DIV);
             }
 
-            else if(ch == '4')
+            else if((ch == '/') || (ch == '*'))
             {
-                frame_dump_request();
+                element_ref_steer_adjust((int16)(('/' == ch) ? -EREF_STEER_STEP : EREF_STEER_STEP));
+                printf("steer C/A/E/I/X1/X2 = %d/%d/%d/%d/%d/%d\r\n",
+                       (int)element_ref_steer_get(0U), (int)element_ref_steer_get(1U),
+                       (int)element_ref_steer_get(2U), (int)element_ref_steer_get(3U),
+                       (int)element_ref_steer_get(4U), (int)element_ref_steer_get(5U));
             }
+            else if(ch == '=')
+            {
+                link_wifi_set_overlay((uint8)((0 == link_wifi_get_overlay()) ? 1U : 0U));
+                printf("overlay=%u (1=带线 0=只有原图)\r\n", (unsigned)link_wifi_get_overlay());
+            }
+            else if(ch == '?')
+            {
+                printf("ref act=%u ph=%u dir=%d jL=%u jR=%u mL=%d mR=%d off=%d valley=%d corner=%d frames=%u rings=%d\r\n",
+                       (unsigned)element_ref_ring_active(), (unsigned)element_ref_ring_phase(),
+                       (int)element_ref_ring_dir(),
+                       (unsigned)element_ref_left_jumps(), (unsigned)element_ref_right_jumps(),
+                       (int)element_ref_miss_left(), (int)element_ref_miss_right(),
+                       (int)element_ref_off_line(), (int)element_ref_ring_valley(),
+                       (int)element_ref_ring_corner(), (unsigned)element_ref_ring_frames(),
+                       (int)element_ref_rings());
+                printf("fail L=0x%02X R=0x%02X okL=%u okR=%u | el st=%u type=%u dir=%d scale=%u hold=%u bias=%d open=%u near=%u white=%u\r\n",
+                       (unsigned)element_ref_left_fail(), (unsigned)element_ref_right_fail(),
+                       (unsigned)element_ref_left_ok(), (unsigned)element_ref_right_ok(),
+                       (unsigned)element_guidance.state, (unsigned)element_guidance.type,
+                       (int)element_guidance.dir, (unsigned)element_guidance.base_scale,
+                       (unsigned)element_guidance.hold_valid, (int)element_guidance.steer_bias,
+                       (unsigned)track_open_rows, (unsigned)track_open_near,
+                       (unsigned)track_open_white);
+                printf("steer C/A/E/I/X1/X2=%d/%d/%d/%d/%d/%d\r\n",
+                       (int)element_ref_steer_get(0U), (int)element_ref_steer_get(1U),
+                       (int)element_ref_steer_get(2U), (int)element_ref_steer_get(3U),
+                       (int)element_ref_steer_get(4U), (int)element_ref_steer_get(5U));
+            }
+
             else if((ch == 'n') || (ch == 'N'))
             {
                 control_cycle_speed_filter();
@@ -551,7 +533,7 @@ int core0_main(void)
                            (unsigned)track_edge_valid[yy], (unsigned)track_left_src[yy],
                            (unsigned)track_right_src[yy], (unsigned)track_mid_src[yy]);
                 }
-                printf("ring ph=%u dir=%d drow=%d upR=%u@%u upL=%u@%u midR=%u@%u midL=%u@%u lowL=%u@%u lowR=%u@%u\r\n",
+                printf("ring ph=%u dir=%d drow=%d upR=%u@%u upL=%u@%u midR=%u@%u midL=%u@%u lowL=%u@%u lowR=%u@%u gap L=%u/%u R=%u/%u\r\n",
                        (unsigned)track_ring_phase, (int)track_ring_dir,
                        (int)track_ring_get_row_shift(),
                        (unsigned)track_corner_up_r.row,  (unsigned)track_corner_up_r.x,
@@ -559,8 +541,7 @@ int core0_main(void)
                        (unsigned)track_corner_mid_r.row, (unsigned)track_corner_mid_r.x,
                        (unsigned)track_corner_mid_l.row, (unsigned)track_corner_mid_l.x,
                        (unsigned)track_corner_low_l.row, (unsigned)track_corner_low_l.x,
-                       (unsigned)track_corner_low_r.row, (unsigned)track_corner_low_r.x);
-                printf("ring gap L=%u/%u R=%u/%u (len/open)\r\n",
+                       (unsigned)track_corner_low_r.row, (unsigned)track_corner_low_r.x,
                        (unsigned)track_ring_gap_len_l, (unsigned)track_ring_gap_open_l,
                        (unsigned)track_ring_gap_len_r, (unsigned)track_ring_gap_open_r);
             }
@@ -681,14 +662,6 @@ int core0_main(void)
             }
 #endif
 
-#if VISION_UART_DEBUG
-            printf("m=%u st=%u thr=%u dev=%d nrm=%d cmd=%d base=%d out=%d steer=%d spd=%d/%d fps=%u t=%d\r\n",
-                   (unsigned)track_view_get_mode(), (unsigned)control_get_state(),
-                   (unsigned)track_threshold, (int)track_dev, (int)track_dev_norm,
-                   (int)control_get_base_cmd(), (int)control_get_base(), (int)control_get_base_out(),
-                   (int)control_get_steer(), (int)control_get_speed_l(), (int)control_get_speed_r(),
-                   (unsigned)vision_fps, (int)control_get_run_left_s());
-#endif
         }
         // Legacy comment omitted after encoding cleanup.
     }

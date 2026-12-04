@@ -692,12 +692,27 @@ static float ctrl_la_distance_mm (uint8 row)
     return (float)ctrl_la_dist_tab[13];
 }
 
+/* 2026-12-04 随速增益衰减. 只降不升 —— base_out 低于参考值时返回 1.0,
+ * 所以低速段的转向手感与改动前完全一致, 只有高速才收增益.
+ * 注意 ctrl_base_out_f 起步是 0, 不做"只降不升"就会在启动瞬间把 Kd 放大到 10 倍. */
+static float ctrl_gain_speed_scale (void)
+{
+    float s = 1.0f;
+
+    if(ctrl_base_out_f > (float)CTRL_GAIN_REF_BASE)
+    {
+        s = (float)CTRL_GAIN_REF_BASE / ctrl_base_out_f;
+        if(s < CTRL_GAIN_SCALE_MIN) { s = CTRL_GAIN_SCALE_MIN; }
+    }
+    return s;
+}
+
 static void ctrl_dev_kp_bind (void)
 {
     float dist = ctrl_la_distance_mm(track_lookahead_row);
 
     if(dist < 1.0f) { dist = 1.0f; }
-    ctrl_dev_kp = ctrl_dev_kp_ref * (CTRL_DEV_KP_REF_MM / dist);
+    ctrl_dev_kp = ctrl_dev_kp_ref * (CTRL_DEV_KP_REF_MM / dist) * ctrl_gain_speed_scale();
 }
 
 static float ctrl_ratio_limited (float target, uint32 dt_ms)
@@ -954,6 +969,12 @@ void control_vision_update (void)
             target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
                             ctrl_trend_ff * (float)track_trend +
                             ctrl_curv_ff_term()) * ctrl_steer_sign;
+            /* V5.15: 元素层转向偏置(环岛八态). 我们的机位补线只能把 dev 拉到 -20 左右,
+               按 Kd 折成 ratio 只有 0.05, 车直着冲出环岛口 -> 环岛阶段直接加偏置。 */
+            if(0 != element_guidance.steer_bias)
+            {
+                target_ratio += ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
+            }
             ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
@@ -978,7 +999,8 @@ void control_vision_update (void)
             float scale = 1.0f - (1.0f - CTRL_WHITEOUT_MIN_SCALE) * progress;
             ctrl_base_f = (float)ctrl_base_cmd * scale;
             ctrl_ratio_raw_milli = ctrl_round_i16(ctrl_hold_ratio * scale * 1000.0f);
-            ctrl_ratio_limited(ctrl_hold_ratio * scale, dt_ms);
+            ctrl_ratio_limited(ctrl_hold_ratio * scale
+                + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
             ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
             break;
         }
@@ -997,7 +1019,8 @@ void control_vision_update (void)
                 {
                     ctrl_element_hold_ratio = ctrl_turn_ratio;
                 }
-                ctrl_ratio_limited(ctrl_element_hold_ratio, dt_ms);
+                ctrl_ratio_limited(ctrl_element_hold_ratio
+                    + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
                 ctrl_base_f = (float)ctrl_base_cmd;     // 不在这里缩; 下面的元素块按 LOST 系数缩
                 ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
                 break;
