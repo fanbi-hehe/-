@@ -29,3 +29,13 @@ desktop.ini
 tools/out/
 __pycache__/
 *.pyc
+
+# 原始采集帧（逐帧 PGM/PNG dump，单目录上百 MB）：不入库，只留处理后的 CSV 与时间线图
+data/20261203_2023/
+data/20261203_2030/
+data/20261203_2051/
+data/20261203_2134/
+data/20261203_2140/
+data/20261203_new/
+data/20261203_v1626/
+data/*.pgm
