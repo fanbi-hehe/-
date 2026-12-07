@@ -2512,55 +2512,52 @@ static void track_cross_scan (void)
 //-------------------------------------------------------------------------------------------------------------------
 static uint8 track_cross_lock_line (void)
 {
-    uint8 i;
-    uint8 n = 0;
+    int16 la;
+    int16 i;
     int16 y;
-    int16 y_last = -1;
-    float sx  = 0.0f;
-    float sy  = 0.0f;
-    float syy = 0.0f;
-    float sxy = 0.0f;
-    float den;
-    float a;
-    float b;
-    float x;
+    int16 x_la = -1;
+    int32 num;
 
-    if(255U == track_cross_gap_lo) { return 0; }
+    la = (int16)track_lookahead_row;
+    if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
+    if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
 
-    for(i = 1U; i <= (uint8)TRACK_CROSS_FIT_SPAN; i ++)
+    /* 锚点 = 前瞻行（开口还没压到它）的实测中线。找不到就往前后各 10 行找一个车道行；
+       单边贴边的行在 track_mid_fixed[] 里已经按半宽修正过，可以直接用。 */
+    for(i = 0; i <= 10; i ++)
     {
-        y = (int16)track_cross_gap_lo + (int16)i;
-        if(y > (int16)TRACK_CROSS_LANE_ROW_HI) { break; }
-        if(0 == track_cross_row_lane(y)) { continue; }
-        sx  += (float)track_mid_fixed[y];
-        sy  += (float)y;
-        syy += (float)y * (float)y;
-        sxy += (float)y * (float)track_mid_fixed[y];
-        y_last = y;
-        n ++;
+        y = la + i;
+        if((y <= (int16)(TRACK_H - 1)) && (0 != track_cross_row_lane(y)) &&
+           (0 == track_mid_filled[(uint8)y]))
+        {
+            x_la = (int16)track_mid_fixed[(uint8)y];
+            la   = y;
+            break;
+        }
+        y = la - i;
+        if((i > 0) && (y >= 0) && (0 != track_cross_row_lane(y)) &&
+           (0 == track_mid_filled[(uint8)y]))
+        {
+            x_la = (int16)track_mid_fixed[(uint8)y];
+            la   = y;
+            break;
+        }
     }
-    if(n < (uint8)TRACK_CROSS_FIT_MIN_ROWS)
-    {
-        return 0;
-    }
-    den = ((float)n * syy) - (sy * sy);
-    if((den > -1.0f) && (den < 1.0f))
-    {
-        return 0;
-    }
-    b = (((float)n * sxy) - (sy * sx)) / den;
-    if(b >  ((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f)) { b =  ((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f); }
-    if(b < -((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f)) { b = -((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f); }
-    a = (sx - (b * sy)) / (float)n;
+    if(x_la < 0) { return 0; }                                  /* 前瞻行附近没有可信车道行: 不接管 */
 
-    x = a + (b * (float)y_last);
-    if(x < 0.0f)                 { x = 0.0f; }
-    if(x > (float)(TRACK_W - 1)) { x = (float)(TRACK_W - 1); }
+    /* 直线车道在图像里必须过消失点，斜率由锚点唯一决定：
+       s = (x_la - 图像中心) / (la - v_vp)。相机与车道平行时这是精确的。
+       2026-12-07 教训：别拿"开口下方几行"做最小二乘 —— 那几行已经在路口张角里，
+       拟合斜率能到 4 px/行，外推到前瞻行偏 60~80 px，车直接被甩出去。 */
+    num = ((int32)(x_la - (int32)(TRACK_W / 2)) * 1000)
+        / ((int32)la - (int32)TRACK_W_VVP);
+    if(num >  (int32)TRACK_CROSS_LOCK_SLOPE_MAX) { num =  (int32)TRACK_CROSS_LOCK_SLOPE_MAX; }
+    if(num < -(int32)TRACK_CROSS_LOCK_SLOPE_MAX) { num = -(int32)TRACK_CROSS_LOCK_SLOPE_MAX; }
 
-    track_cross_lock_y0   = (uint8)y_last;
-    track_cross_lock_x0   = (int16)(x + 0.5f);
-    track_cross_lock_s    = (int16)((b >= 0.0f) ? ((b * 1000.0f) + 0.5f) : ((b * 1000.0f) - 0.5f));
-    track_cross_lock_rows = n;
+    track_cross_lock_y0   = (uint8)la;
+    track_cross_lock_x0   = x_la;
+    track_cross_lock_s    = (int16)num;
+    track_cross_lock_rows = 1;                                  /* 1 = 锚点式(不是最小二乘) */
     return 1;
 }
 

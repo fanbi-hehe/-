@@ -247,7 +247,7 @@ void  track_set_running(uint8 running);
 // 为什么不再按"开口持续多久"分类: 11-29 实测 cross_28cm_1 有 62 帧(1.24 s)撑过 250 ms 门槛,
 //   于是整个十字被归成 RING, base 被压到 78%, 而且 hold_valid 恒 0 —— 分类只改了标签和速度,
 //   路径仍然由 track_fill_open_mid() 的 1 行斜率线性外推给出, 这才是"有些场景能跑、有些跑不了"的原因.
-#define TRACK_CROSS_ENABLE          (1)         // V5.19: 1 = 开机即开（串口 ':' 可关）
+#define TRACK_CROSS_ENABLE          (0)         // V5.19: 默认关；串口 ':' 打开（2026-12-07 斜率拟合那版把车甩了，先关）
 #define TRACK_CROSS_ROW_LO          (34)        // band 下界(远, 约 610 mm)
 #define TRACK_CROSS_ROW_HI          (88)        // band 上界(近, 模型宽 160 px); 再近是满幅白, 判不了宽度
 #define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
@@ -295,7 +295,8 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_LANE_MIN        (2)         // 带上下各至少几行车道行
 #define TRACK_CROSS_NEAR_GATE       (36)        // 带近沿(行号大) >= 此值才接管
 #define TRACK_CROSS_FIT_SPAN        (12)        // 拟合入口直线时在带下方找几行
-#define TRACK_CROSS_FIT_MIN_ROWS    (3)         // 最少几行才拟合
+#define TRACK_CROSS_FIT_MIN_ROWS    (3)         // 最少几行才拟合
+#define TRACK_CROSS_LOCK_SLOPE_MAX  (800)       // 锁线斜率上限 0.001 px/行（直线车道物理上约 dev/86）
 #define TRACK_CROSS_EXIT_TOL        (12)        // 出口: 实测中线与锁线差 <= 此值(px)
 #define TRACK_CROSS_HOLD_MS         (2500U)     // 单次接管上限
 #define TRACK_CROSS_NOCOVER_MS      (800U)      // 这么久还没压到前瞻行就放弃
