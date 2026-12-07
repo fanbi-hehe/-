@@ -2770,9 +2770,10 @@ static void track_cross_process (void)
             }
 
             if(255U != track_cross_gap_lo) { track_cross_lock_lo = track_cross_gap_lo; }
-            /* 关键: 白带还没压到前瞻行时一个像素都不写（前瞻行看到的是真车道）。
-               环岛口/环出口那种"像白带但不是十字"的片段因此对控制完全无影响。 */
-            if((255U != track_cross_lock_lo) && (la <= (int16)track_cross_lock_lo))
+            /* 2026-12-07 教训: 不要等"白带压到前瞻行"才写（gap_lo 经常到不了 59，
+               结果锁线整趟不生效，车又回到 -94 的盲走）。仍然从触发那一刻就写；
+               环岛口/环出口那几段用 RING_GUARD + RING_ACTIVE 挡掉，不靠"压到才写"。 */
+            if(255U != track_cross_lock_lo)
             {
                 track_cross_path_rows = track_cross_write_line(track_cross_lock_lo);
             }
