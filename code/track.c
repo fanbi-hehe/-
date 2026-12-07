@@ -121,25 +121,24 @@ int16 track_cross_slope     = 0;
 uint8 track_cross_path_rows = 0;
 uint8 track_debug_w_resid   = 0;                    // 实测宽相对"冻结 a"的合格行占比(%)
 
-static uint8  track_cross_cls[TRACK_H];             // 逐行分类(TRACK_CROSS_CLS_xxx)
-static uint8  track_cross_gap_hi      = 255U;       // 口部上沿(远角)
-static uint8  track_cross_ok_below    = 0;          // 口部下方连续 OK 行数
-static uint8  track_cross_entry_ok    = 0;          // 本帧入口锚点是否成立
-static int16  track_cross_y_entry     = 0;
-static int16  track_cross_x_entry     = TRACK_W / 2;
-static int16  track_cross_y_exit      = 0;
-static int16  track_cross_x_exit      = TRACK_W / 2;
-static int16  track_cross_slope_entry = 0;
-static int16  track_cross_slope_exit  = 0;
-static uint8  track_cross_exit_found  = 0;
-static int16  track_cross_last_path[TRACK_H];       // 上一帧元素路径(退出融合用)
-static uint8  track_cross_last_lo     = 255U;
-static uint8  track_cross_last_hi     = 255U;
-static uint8  track_cross_last_valid  = 0;
-static uint32 track_cross_state_ms    = 0;
-static uint8  track_cross_confirm     = 0;
-static uint8  track_cross_clear       = 0;
-static uint8  track_cross_exit_cnt    = 0;
+// V5.19: 十字直线锁线（V5.7 的 Hermite 方案已废弃，见 docs/规划/20261204_十字_数据与修复方案.md）
+static uint8  track_cross_gap_hi      = 255U;       // 白带远沿(行号小的一侧)
+static uint8  track_cross_lane_below  = 0;          // 白带下方(近端)车道行数
+static uint8  track_cross_lane_above  = 0;          // 白带上方(远端)车道行数
+static uint32 track_cross_state_ms    = 0;          // 本次接管起点
+static uint32 track_cross_cool_ms     = 0;          // 上次退出时刻(冷却)
+static uint8  track_cross_confirm     = 0;          // 触发确认帧
+static uint8  track_cross_clear       = 0;          // 出口确认帧
+static uint8  track_cross_exit_cnt    = 0;          // 融合计数
+static uint8  track_cross_covered     = 0;          // 1 = 白带已经压过前瞻行
+static uint8  track_cross_enable      = TRACK_CROSS_ENABLE;   // 运行期开关(串口 '3')
+static int16  track_cross_lock_x0     = 0;          // 锁线: y0 处的 x
+static int16  track_cross_lock_s      = 0;          // 锁线斜率, 0.001 px/行
+static uint8  track_cross_lock_y0     = 0;          // 锁线参考行(最近的车道行)
+static uint8  track_cross_lock_rows   = 0;          // 参与拟合的行数
+static uint8  track_cross_lock_lo     = 255U;       // 锁线覆盖到哪一行(带近沿)
+static uint8  track_cross_abort       = 0;          // 退出原因: 0=正常 1=超时 2=没压到前瞻行 3=环岛接管
+static uint8  track_cross_gone        = 0;          // 白带连续消失帧数
 
 void track_cross_reset (void);                      // 定义在后面, track_clear() 要先用到
 
@@ -2314,12 +2313,84 @@ static void track_ring_process (void)
 //   track_cross_build()   用存下来的入口/出口参数算三次 Hermite, 写进 track_mid_fixed[].
 //   track_cross_process() 状态机 NONE -> RUN -> EXIT -> NONE.
 // 行号方向: y 越大越近(车头方向), 所以"从近往远扫"是 y 从大到小.
+//====================================================2e. V5.19 十字：直线锁线=========================================
+// 需求（2026-12-04 确认）：一圈过四次十字（同一物理十字横竖各过一次），要求"始终直线穿过"。
+// 设计说明见 docs/规划/20261204_十字_数据与修复方案.md §4；数据判读见 tools/cross_report.py。
+//
+// 为什么不再用 V5.7 的 Hermite：它要"入口锚点 + 出口锚点 + 两次斜率拟合"，出口看不见时退化成
+// 虚拟出口，路径跟着开口形状走；而且旧代码在 track_complete() 之前读 track_mid_fixed[]（此刻恒 94），
+// 锚点/斜率根本是死的。直线穿过的需求只需要一条直线：入口车道的最小二乘延长线。
+//
+// 两级：
+//   track_cross_scan()    在 track_complete() 之前跑 —— 那时边线还是"实测/贴边/断线"三态，
+//                         补线合成的行还没出现。只做逐行分类 + 找白带 + 数上下方车道行。
+//   track_cross_process() 在 track_smooth_mid() 之后跑 —— 这时 track_mid_fixed[] 是补完的，
+//                         用它做最小二乘、铺线、状态机。
+// 锁线只写 track_mid_fixed[] + track_mid_src[]=TRACK_MID_ELEMENT，不动 left/right，
+// 所以宽度模型 / 曲率 / 单边跟随都不采信它（见 track.h 里 TRACK_MID_ELEMENT 的注释）。
 #define TRACK_CROSS_CLS_OK      (0U)
 #define TRACK_CROSS_CLS_OPEN    (1U)
 #define TRACK_CROSS_CLS_OTHER   (2U)
 
 //-------------------------------------------------------------------------------------------------------------------
+// 函数简介     该行是不是"白带行"（整行白 / 两边都贴边 / 宽 > BAND_PCT% 模型）
+// 备注信息     判据与 2026-12-04 手推视频的离线复算完全一致（tools/track_port.py 同口径）。
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_cross_row_open (int16 y)
+{
+    int16  span;
+    uint16 w_model;
+    uint16 w;
+    uint8  l;
+    uint8  r;
+
+    if((y < 0) || (y >= (int16)TRACK_H))        { return 0; }
+    if(TRACK_MID_WHITEOUT == track_mid_src[y])  { return 1; }
+    if(0 == track_edge_valid[y])                { return 0; }
+    l = track_left[y];
+    r = track_right[y];
+    if((l <= 1) && (r >= (TRACK_W - 2)))        { return 1; }
+    w    = (uint16)(r - l);
+    span = (int16)(y - (int16)TRACK_W_VVP);
+    if(span < TRACK_W_SPAN_MIN) { span = (int16)TRACK_W_SPAN_MIN; }
+    w_model = (uint16)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
+    if(0 == w_model) { w_model = 1U; }
+    if(((uint32)w * 100U) > ((uint32)w_model * (uint16)TRACK_CROSS_BAND_PCT)) { return 1; }
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     该行是不是"车道行"（有实测边、不是整行白、宽落在模型 60%~160%）
+// 备注信息     **单边贴边也算** —— 这是和旧版最大的区别。旧版要求"两边都不贴边"，
+//              而十字口附近大量行是单边贴边，于是 ok_below 恒 0、3/4 的十字根本不触发。
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_cross_row_lane (int16 y)
+{
+    int16  span;
+    uint16 w_model;
+    uint16 w;
+    uint8  l;
+    uint8  r;
+
+    if((y < 0) || (y >= (int16)TRACK_H))        { return 0; }
+    if(TRACK_MID_WHITEOUT == track_mid_src[y])  { return 0; }
+    if(0 == track_edge_valid[y])                { return 0; }
+    l = track_left[y];
+    r = track_right[y];
+    if((l <= 1) && (r >= (TRACK_W - 2)))        { return 0; }
+    w    = (uint16)(r - l);
+    span = (int16)(y - (int16)TRACK_W_VVP);
+    if(span < TRACK_W_SPAN_MIN) { span = (int16)TRACK_W_SPAN_MIN; }
+    w_model = (uint16)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
+    if(0 == w_model) { w_model = 1U; }
+    if(((uint32)w * 100U) <  ((uint32)w_model * (uint16)TRACK_CROSS_LANE_PCT_LO)) { return 0; }
+    if(((uint32)w * 100U) >  ((uint32)w_model * (uint16)TRACK_CROSS_LANE_PCT_HI)) { return 0; }
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
 // 函数简介     十字复位
+// 备注信息     只清状态，不动 track_cross_enable（那是运行期开关）
 //-------------------------------------------------------------------------------------------------------------------
 void track_cross_reset (void)
 {
@@ -2331,185 +2402,77 @@ void track_cross_reset (void)
     track_cross_exit_row   = 255U;
     track_cross_slope      = 0;
     track_cross_path_rows  = 0;
-    track_cross_ok_below   = 0;
-    track_cross_entry_ok   = 0;
-    track_cross_exit_found = 0;
+    track_cross_lane_below = 0;
+    track_cross_lane_above = 0;
+    track_cross_state_ms   = 0;
     track_cross_confirm    = 0;
     track_cross_clear      = 0;
     track_cross_exit_cnt   = 0;
-    track_cross_last_valid = 0;
-    track_cross_state_ms   = 0;
+    track_cross_covered    = 0;
+    track_cross_lock_x0    = 0;
+    track_cross_lock_s     = 0;
+    track_cross_lock_y0    = 0;
+    track_cross_lock_rows  = 0;
+    track_cross_lock_lo    = 255U;
+    track_cross_abort      = 0;
+    track_cross_gone       = 0;
 }
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     该行能不能当"可信入口/出口"
-// 备注信息     四个条件: 实测存在 / 两边都不贴边 / 宽度没超过模型 125% / 在 ROI 内.
-//              和 track_cross_cls[] 的 OK 是同一套判据(只是这里可以查 band 外的行).
-//-------------------------------------------------------------------------------------------------------------------
-static uint8 track_cross_row_class (int16 y)
+void track_cross_set_enable (uint8 en)
 {
-    int16  span;
-    uint16 w_model;
-    uint16 w;
-    uint8  l_clip;
-    uint8  r_clip;
-
-    if((y < (int16)TRACK_ROI_TOP) || (y >= (int16)TRACK_H))       { return (uint8)TRACK_CROSS_CLS_OTHER; }
-    if(TRACK_MID_WHITEOUT == track_mid_src[y])                   { return (uint8)TRACK_CROSS_CLS_OPEN; }
-    if(0 == track_edge_valid[y])                                 { return (uint8)TRACK_CROSS_CLS_OTHER; }
-
-    l_clip = (uint8)(track_left[y] <= 1);
-    r_clip = (uint8)(track_right[y] >= (TRACK_W - 2));
-    w      = (uint16)(track_right[y] - track_left[y]);
-
-    span = (int16)(y - (int16)TRACK_W_VVP);
-    if(span < TRACK_W_SPAN_MIN) { span = (int16)TRACK_W_SPAN_MIN; }
-    w_model = (uint16)(((uint32)track_w_a_milli * (uint16)span) / 1000U);
-    if(0 == w_model) { w_model = 1U; }
-
-    if((0 == l_clip) && (0 == r_clip))
-    {
-        return (uint8)(((uint32)w * 100U >= (uint32)w_model * (uint16)TRACK_OPEN_WIDE_PCT)
-                       ? TRACK_CROSS_CLS_OPEN : TRACK_CROSS_CLS_OK);
-    }
-    if((0 != l_clip) && (0 != r_clip))
-    {
-        return (uint8)TRACK_CROSS_CLS_OPEN;                     // 两边都贴边: 对称张开
-    }
-
-    // 单边贴边: 只有"宽到 150% 以上"才算张开(丁字路口/横向支路), 否则按弯道处理.
-    return (uint8)(((uint32)w * 100U >= (uint32)w_model * (uint16)TRACK_CROSS_SINGLE_OPEN_PCT)
-                   ? TRACK_CROSS_CLS_OPEN : TRACK_CROSS_CLS_OTHER);
+    track_cross_enable = (uint8)((0 != en) ? 1U : 0U);
+    if(0 == track_cross_enable) { track_cross_reset(); }
 }
 
-static uint8 track_cross_row_ok (int16 y)
+uint8 track_cross_get_enable (void)
 {
-    return (uint8)((uint8)TRACK_CROSS_CLS_OK == track_cross_row_class(y));
+    return track_cross_enable;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     沿某个方向取 max_n 行里所有"可信行"的中心
-// 参数说明     step             +1 = 往近端(行号变大), -1 = 往远端(行号变小)
-//-------------------------------------------------------------------------------------------------------------------
-static uint8 track_cross_mean_ok (int16 y0, int16 step, uint8 max_n,
-                                  int16 *x_mean, int16 *y_mean, uint8 *n_out)
-{
-    int16 y;
-    int16 i;
-    int32 sx = 0;
-    int32 sy = 0;
-    uint8 n = 0;
-
-    for(i = 1; i <= (int16)max_n; i ++)
-    {
-        y = (int16)(y0 + (i * step));
-        if((y < (int16)TRACK_ROI_TOP) || (y >= (int16)TRACK_H)) { break; }
-        if(0 == track_cross_row_ok(y)) { continue; }
-        sx += (int32)track_mid_fixed[y];
-        sy += (int32)y;
-        n ++;
-    }
-    if(0 == n) { return 0; }
-
-    *x_mean = (int16)((sx + (int32)(n >> 1)) / (int32)n);
-    *y_mean = (int16)((sy + (int32)(n >> 1)) / (int32)n);
-    *n_out  = n;
-    return 1;
-}
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     在 y0 处的斜率(dx/dy, px/行), 正 = x 随 y 变大而变大
-// 备注信息     用"两端均值差 / 行距"而不是最小二乘: 6 行以内两者等价, 但整数运算不会溢出.
-//-------------------------------------------------------------------------------------------------------------------
-static uint8 track_cross_slope_at (int16 y0, int16 step, uint8 max_n, int16 *s_out)
-{
-    int16 x_mean = 0;
-    int16 y_mean = 0;
-    int16 dy;
-    int32 num;
-    int32 s;
-    uint8 n = 0;
-
-    if(0 == track_cross_mean_ok(y0, step, max_n, &x_mean, &y_mean, &n)) { return 0; }
-    if(n < 2U) { return 0; }
-
-    dy = (int16)(y0 - y_mean);
-    if(0 == dy) { return 0; }
-    num = (int32)track_mid_fixed[y0] - (int32)x_mean;
-    s   = (num * 1000) / (int32)dy;                         // 0.001 px/行
-
-    if(s >  (int32)TRACK_CROSS_SLOPE_LIMIT) { s =  (int32)TRACK_CROSS_SLOPE_LIMIT; }
-    if(s < -(int32)TRACK_CROSS_SLOPE_LIMIT) { s = -(int32)TRACK_CROSS_SLOPE_LIMIT; }
-
-    *s_out = (int16)s;
-    return 1;
-}
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     十字几何扫描(每帧一次, 在 track_complete() 之前)
-// 备注信息     输出: 口部下沿/上沿/长度, 入口锚点(y/x/斜率), 出口锚点(y/x/斜率), 正入/斜入.
-//              单边贴边不算开口 —— 这是十字和"急弯/180"的唯一分界: 弯道只有一边出画面,
-//              十字是两边对称张开(两边都贴边 / 两边都没贴边但超宽 / 整行全白).
+// 函数简介     逐行分类 + 找白带 + 数上下方车道行（必须在 track_complete() 之前跑）
+// 备注信息     白带 = [20,104] 内连续的白带行；从近端往远端找第一段够长的。
+//              两个车道行计数决定"车还在外面"（下方）和"对面那条路看得见"（上方）——
+//              后者是十字和环岛/弯道最重要的分界：环岛口只有一侧张开、对面不是车道。
 //-------------------------------------------------------------------------------------------------------------------
 static void track_cross_scan (void)
 {
     int16 y;
+    int16 yy;
+    uint8 i;
     uint8 run_lo;
     uint8 run_hi;
     uint8 run_len;
     uint8 found_lo  = 255U;
     uint8 found_hi  = 255U;
     uint8 found_len = 0;
-    uint8 ok_below  = 0;
-    int16 y_entry   = -1;
-    int16 y_exit    = -1;
-    int16 x_entry   = TRACK_W / 2;
-    int16 x_exit    = TRACK_W / 2;
-    int16 s_entry   = 0;
-    int16 s_exit    = 0;
-    uint8 exit_found = 0;
+    uint8 lane_below = 0;
+    uint8 lane_above = 0;
 
     track_cross_gap_lo     = 255U;
-    track_cross_gap_len    = 0;
     track_cross_gap_hi     = 255U;
-    track_cross_exit_row   = 255U;
-    track_cross_ok_below   = 0;
-    track_cross_entry_ok   = 0;
-    track_cross_exit_found = 0;
-    track_cross_path_rows  = 0;
+    track_cross_gap_len    = 0;
+    track_cross_lane_below = 0;
+    track_cross_lane_above = 0;
     track_cross_type       = TRACK_CROSS_TYPE_NONE;
 
-    // V5.13: 关掉接管时扫描照常跑, 只写诊断量; 接管闸门在 track_cross_process().
-    //   这样主动重建关掉时, CSV 里仍能看到检测器对直道/弯道的原始判决.
-
-    for(y = 0; y < (int16)TRACK_H; y ++)
+    y = (int16)TRACK_CROSS_BAND_ROW_HI;
+    while(y >= (int16)TRACK_CROSS_BAND_ROW_LO)
     {
-        track_cross_cls[y] = (uint8)TRACK_CROSS_CLS_OTHER;
-    }
-
-    for(y = (int16)TRACK_CROSS_ROW_LO; y <= (int16)TRACK_CROSS_ROW_HI; y ++)
-    {
-        track_cross_cls[y] = track_cross_row_class(y);
-    }
-
-    // 从近端往远端找第一段够长的连续 OPEN
-    y = (int16)TRACK_CROSS_ROW_HI;
-    while(y >= (int16)TRACK_CROSS_ROW_LO)
-    {
-        if((uint8)TRACK_CROSS_CLS_OPEN != track_cross_cls[y])
+        if(0 == track_cross_row_open(y))
         {
             y --;
             continue;
         }
         run_lo = (uint8)y;
         run_hi = (uint8)y;
-        while((run_hi > (uint8)TRACK_CROSS_ROW_LO) &&
-              ((uint8)TRACK_CROSS_CLS_OPEN == track_cross_cls[(int16)run_hi - 1]))
+        while((run_hi > (uint8)TRACK_CROSS_BAND_ROW_LO) &&
+              (0 != track_cross_row_open((int16)run_hi - 1)))
         {
             run_hi --;
         }
         run_len = (uint8)((int16)run_lo - (int16)run_hi + 1);
-        if(run_len >= (uint8)TRACK_CROSS_GAP_MIN)
+        if(run_len >= (uint8)TRACK_CROSS_BAND_MIN_ROWS)
         {
             found_lo  = run_lo;
             found_hi  = run_hi;
@@ -2518,7 +2481,6 @@ static void track_cross_scan (void)
         }
         y = (int16)run_hi - 1;
     }
-
     if(0 == found_len)
     {
         return;
@@ -2528,365 +2490,347 @@ static void track_cross_scan (void)
     track_cross_gap_hi  = found_hi;
     track_cross_gap_len = found_len;
 
-    // 口部下方 OK 行数: 判断"车还在外面", 不是已经压到口上了.
-    // V5.7.1: 改成"窗口内计数"而不是"要求连续" —— 路口里偶尔插一行反光/贴边就把连续段清零,
-    //   实测 data/1130,v57 里 ok_below 因此长期为 0, 状态机起不来.
-    for(y = (int16)found_lo + 1;
-        (y <= (int16)found_lo + (int16)TRACK_CROSS_OK_BELOW_SPAN) &&
-        (y <= (int16)TRACK_CROSS_TRUST_ROW_HI); y ++)
+    for(i = 1U; i <= (uint8)TRACK_CROSS_LANE_SPAN; i ++)
     {
-        if(track_cross_row_ok(y)) { ok_below ++; }
+        yy = (int16)found_lo + (int16)i;
+        if(yy > (int16)TRACK_CROSS_LANE_ROW_HI) { break; }
+        if(0 != track_cross_row_lane(yy)) { lane_below ++; }
     }
-    track_cross_ok_below = ok_below;
-
-    // 入口锚点: 口部下沿往下最近的一行 OK
-    for(y = (int16)found_lo + 1; y <= (int16)TRACK_CROSS_TRUST_ROW_HI; y ++)
+    for(i = 1U; i <= (uint8)TRACK_CROSS_LANE_SPAN; i ++)
     {
-        if(track_cross_row_ok(y))
-        {
-            y_entry = y;
-            break;
-        }
+        yy = (int16)found_hi - (int16)i;
+        if(yy < 0) { break; }
+        if(0 != track_cross_row_lane(yy)) { lane_above ++; }
     }
-    if(y_entry < 0)
-    {
-        return;                                             // 没有可信入口, 不接管
-    }
-    x_entry = (int16)track_mid_fixed[y_entry];
-    if(0 == track_cross_slope_at(y_entry, (int16)1, (uint8)TRACK_CROSS_FIT_ROWS, &s_entry))
-    {
-        s_entry = 0;                                        // 斜率拿不到就当直行
-    }
-
-    // 出口锚点: 口部上沿往上最近的一行 OK
-    for(y = (int16)found_hi - 1; y >= (int16)TRACK_CROSS_ROW_LO; y --)
-    {
-        if(track_cross_row_ok(y))
-        {
-            y_exit = y;
-            break;
-        }
-    }
-    if((y_exit >= 0) && (0 != track_cross_slope_at(y_exit, (int16)-1,
-                                                  (uint8)TRACK_CROSS_EXIT_FIT_ROWS, &s_exit)))
-    {
-        x_exit     = (int16)track_mid_fixed[y_exit];
-        exit_found = 1;
-    }
-    else
-    {
-        y_exit = (int16)TRACK_CROSS_ROW_LO;                 // 虚拟出口: 落在 band 下界
-        s_exit = s_entry;
-    }
-
-    track_cross_entry_ok    = 1;
-    track_cross_y_entry     = y_entry;
-    track_cross_x_entry     = x_entry;
-    track_cross_slope_entry = s_entry;
-    track_cross_exit_found  = exit_found;
-    track_cross_y_exit      = y_exit;
-    track_cross_x_exit      = x_exit;
-    track_cross_slope_exit  = s_exit;
-    track_cross_slope       = s_entry;
-
-    // 斜入判定: 入口有斜率, 或者出口中心明显偏离入口延长线
-    track_cross_type = TRACK_CROSS_TYPE_STRAIGHT;
-    if((s_entry >= TRACK_CROSS_OBLIQUE_SLOPE) || (s_entry <= -TRACK_CROSS_OBLIQUE_SLOPE))
-    {
-        track_cross_type = TRACK_CROSS_TYPE_OBLIQUE;
-    }
-    else if(0 != exit_found)
-    {
-        int16 span0 = (int16)(y_entry - y_exit);
-        int16 pred  = (int16)(x_entry - (int16)(((int32)s_entry * (int32)span0) / 1000));
-        int16 diff  = (int16)(x_exit - pred);
-
-        if((diff >= TRACK_CROSS_OBLIQUE_OFFSET) || (diff <= -TRACK_CROSS_OBLIQUE_OFFSET))
-        {
-            track_cross_type = TRACK_CROSS_TYPE_OBLIQUE;
-        }
-    }
+    track_cross_lane_below = lane_below;
+    track_cross_lane_above = lane_above;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     生成穿越路径并写进 track_mid_fixed[]
-// 备注信息     三次 Hermite: 入口 (x_e, 切线) -> 出口 (x_x, 切线), 位置与切线都连续.
-//              出口不可见时退化成"按入口斜率直行", 并把横向偏移限幅在 TRACK_CROSS_MAX_DRIFT.
-//              路径行标 TRACK_MID_ELEMENT: 控制层当可信中线, 宽度模型/曲率/单边跟随都不采信.
+// 函数简介     用白带下方的车道行拟合入口直线 x(y) = a + b*y
+// 返回参数     uint8   1 = 拟合成功（写进 lock_x0 / lock_s / lock_y0）
 //-------------------------------------------------------------------------------------------------------------------
-static uint8 track_cross_build (void)
+static uint8 track_cross_lock_line (void)
+{
+    uint8 i;
+    uint8 n = 0;
+    int16 y;
+    int16 y_last = -1;
+    float sx  = 0.0f;
+    float sy  = 0.0f;
+    float syy = 0.0f;
+    float sxy = 0.0f;
+    float den;
+    float a;
+    float b;
+    float x;
+
+    if(255U == track_cross_gap_lo) { return 0; }
+
+    for(i = 1U; i <= (uint8)TRACK_CROSS_FIT_SPAN; i ++)
+    {
+        y = (int16)track_cross_gap_lo + (int16)i;
+        if(y > (int16)TRACK_CROSS_LANE_ROW_HI) { break; }
+        if(0 == track_cross_row_lane(y)) { continue; }
+        sx  += (float)track_mid_fixed[y];
+        sy  += (float)y;
+        syy += (float)y * (float)y;
+        sxy += (float)y * (float)track_mid_fixed[y];
+        y_last = y;
+        n ++;
+    }
+    if(n < (uint8)TRACK_CROSS_FIT_MIN_ROWS)
+    {
+        return 0;
+    }
+    den = ((float)n * syy) - (sy * sy);
+    if((den > -1.0f) && (den < 1.0f))
+    {
+        return 0;
+    }
+    b = (((float)n * sxy) - (sy * sx)) / den;
+    if(b >  ((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f)) { b =  ((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f); }
+    if(b < -((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f)) { b = -((float)TRACK_CROSS_SLOPE_LIMIT / 1000.0f); }
+    a = (sx - (b * sy)) / (float)n;
+
+    x = a + (b * (float)y_last);
+    if(x < 0.0f)                 { x = 0.0f; }
+    if(x > (float)(TRACK_W - 1)) { x = (float)(TRACK_W - 1); }
+
+    track_cross_lock_y0   = (uint8)y_last;
+    track_cross_lock_x0   = (int16)(x + 0.5f);
+    track_cross_lock_s    = (int16)((b >= 0.0f) ? ((b * 1000.0f) + 0.5f) : ((b * 1000.0f) - 0.5f));
+    track_cross_lock_rows = n;
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     锁线在某一行的 x
+//-------------------------------------------------------------------------------------------------------------------
+static int16 track_cross_line_x (int16 y)
+{
+    int32 x;
+
+    x = ((int32)track_cross_lock_x0 * 1000)
+      + ((int32)track_cross_lock_s * ((int32)y - (int32)track_cross_lock_y0));
+    x = x / 1000;
+    if(x < 0)             { x = 0; }
+    if(x > (TRACK_W - 1)) { x = (TRACK_W - 1); }
+    return (int16)x;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     把 0..y_hi 铺成锁线（来源 TRACK_MID_ELEMENT）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8 track_cross_write_line (uint8 y_hi)
 {
     int16 y;
-    int16 span;
-    int32 m0;
-    int32 m1;
-    int16 x_exit;
-    int16 t;
-    int16 t2;
-    int16 t3;
-    int16 h00;
-    int16 h10;
-    int16 h01;
-    int16 h11;
-    int32 acc;
-    int16 x;
-    int16 prev;
     uint8 rows = 0;
-    uint8 exit_found;
 
-    track_cross_path_rows = 0;
-    track_cross_exit_row  = 255U;
-
-    if(0 == track_cross_entry_ok) { return 0; }
-
-    span = (int16)(track_cross_y_entry - track_cross_y_exit);
-    if(span < 2) { return 0; }
-
-    m0 = -(((int32)track_cross_slope_entry * (int32)span) / 1000);   // d(tau=0) 处的切线量(px)
-    exit_found = track_cross_exit_found;
-    x_exit     = track_cross_x_exit;
-
-    if(0 != exit_found)
+    for(y = (int16)y_hi; y >= 0; y --)
     {
-        int16 dx = (int16)(x_exit - track_cross_x_entry);
-
-        if((dx > 100) || (dx < -100))
-        {
-            exit_found = 0;                                 // 抓到别的白块了, 退回直行
-        }
-    }
-
-    if(0 != exit_found)
-    {
-        m1 = -(((int32)track_cross_slope_exit * (int32)span) / 1000);
-        track_cross_exit_row = (uint8)track_cross_y_exit;
-    }
-    else
-    {
-        int32 xv  = (int32)track_cross_x_entry + m0;
-        int32 lim = (int32)TRACK_CROSS_MAX_DRIFT;
-
-        if((xv - (int32)track_cross_x_entry) >  lim) { xv = (int32)track_cross_x_entry + lim; }
-        if((xv - (int32)track_cross_x_entry) < -lim) { xv = (int32)track_cross_x_entry - lim; }
-        x_exit = (int16)xv;
-        m1     = (int32)x_exit - (int32)track_cross_x_entry; // 直线: 切线量 = 总位移
-    }
-
-    prev = track_cross_x_entry;
-
-    for(y = track_cross_y_entry; y >= track_cross_y_exit; y --)
-    {
-        t  = (int16)(((int32)(track_cross_y_entry - y) * 1000) / (int32)span);
-        t2 = (int16)(((int32)t * (int32)t) / 1000);
-        t3 = (int16)(((int32)t2 * (int32)t) / 1000);
-
-        h00 = (int16)(1000 - (3 * t2) + (2 * t3));
-        h10 = (int16)(t - (2 * t2) + t3);
-        h01 = (int16)((3 * t2) - (2 * t3));
-        h11 = (int16)(t3 - t2);
-
-        acc = ((int32)h00 * (int32)track_cross_x_entry)
-            + ((int32)h10 * m0)
-            + ((int32)h01 * (int32)x_exit)
-            + ((int32)h11 * m1);
-        if(acc >= 0) { acc = (acc + 500) / 1000; }
-        else         { acc = (acc - 500) / 1000; }
-        x = (int16)acc;
-
-        if(x < 1)             { x = 1; }
-        if(x > (TRACK_W - 2)) { x = TRACK_W - 2; }
-
-        // 行间限幅(保险): 三次曲线本身连续, 这里只挡入口锚点噪声带出来的台阶
-        if((x - prev) >  TRACK_MID_STEP) { x = (int16)(prev + TRACK_MID_STEP); }
-        if((x - prev) < -TRACK_MID_STEP) { x = (int16)(prev - TRACK_MID_STEP); }
-        prev = x;
-
-        track_mid_fixed[y]       = (uint8)x;
-        track_mid_src[y]         = TRACK_MID_ELEMENT;
-        track_cross_last_path[y] = x;
+        track_mid_fixed[y]  = (uint8)track_cross_line_x(y);
+        track_mid_src[y]    = TRACK_MID_ELEMENT;
+        track_mid_filled[y] = 0;
         rows ++;
     }
-
-    // V5.7.4: 从入口锚点继续往近端(画面下沿)延伸同一条直线.
-    //   控制器只读一行(默认第 59 行), 而开口常常整个落在它上方; 白区盖住哪一行,
-    //   哪一行就必须有"画的路", 否则那一行还是 WHITEOUT, dev 只能走"丢了就归零"的兜底.
-    //   延伸用入口斜率(单位 0.001 px/行), 累计器里保留小数, 不会因为取整变成死直线.
-    {
-        int32 acc = 0;
-
-        prev = (int16)track_mid_fixed[track_cross_y_entry];
-        for(y = (int16)(track_cross_y_entry + 1); y < (int16)TRACK_H; y ++)
-        {
-            acc += (int32)track_cross_slope_entry;
-            x = (int16)((int32)track_cross_x_entry +
-                        ((acc >= 0) ? ((acc + 500) / 1000) : ((acc - 500) / 1000)));
-            if(x < 1)                        { x = 1; }
-            if(x > (int16)(TRACK_W - 2))     { x = (int16)(TRACK_W - 2); }
-            if((x - prev) >  TRACK_MID_STEP) { x = (int16)(prev + TRACK_MID_STEP); }
-            if((x - prev) < -TRACK_MID_STEP) { x = (int16)(prev - TRACK_MID_STEP); }
-            prev = x;
-
-            track_mid_fixed[y]       = (uint8)x;
-            track_mid_src[y]         = TRACK_MID_ELEMENT;
-            track_cross_last_path[y] = x;
-            rows ++;
-        }
-    }
-
-    track_cross_last_lo    = (uint8)track_cross_y_exit;
-    track_cross_last_hi    = (uint8)(TRACK_H - 1);
-    track_cross_last_valid = (uint8)((rows > 0U) ? 1U : 0U);
-    track_cross_path_rows  = rows;
-    return (uint8)((rows > 0U) ? 1U : 0U);
+    return rows;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     十字状态机 + 退出融合(每帧一次, 在 track_smooth_mid() 之后)
-// 备注信息     放在平滑之后: 元素路径是"算出来的"不是"测出来的", 不需要再被 3 行中值滤波改形,
-//              但要保证后面的 resample / 曲率 / 偏差 都用这条最终路径.
+// 函数简介     十字状态机（必须在 track_smooth_mid() 之后跑）
+// 状态迁移     NONE --(白带+上下车道+近沿>=36, 连续2帧, 拟合成功)--> RUN
+//              RUN  --(白带压过前瞻行后又离开, 且前瞻行出现实测中线且与锁线一致, 连续4帧)--> EXIT
+//              RUN  --(2.5 s 超时 / 800 ms 没压到前瞻行)--> EXIT
+//              EXIT --(3 帧融合)--> NONE（800 ms 冷却）
 //-------------------------------------------------------------------------------------------------------------------
 static void track_cross_process (void)
 {
     uint32 now = system_tick_ms;
-    uint8  seen;
+    int16  la;
+    int16  dx;
+    uint8  covers_la = 0;
+    uint8  la_ok     = 0;
 
-    if(0 == TRACK_CROSS_ENABLE)
+    if(0 == track_cross_enable)
     {
-        // V5.13: 与环岛状态机同一套做法 —— 观测量照留, 相位每帧打回 NONE,
-        //   永不调用 track_cross_build(), 也就永不会覆盖 track_mid_fixed[].
-        track_cross_phase      = TRACK_CROSS_NONE;
-        track_cross_path_rows  = 0;
-        track_cross_last_valid = 0;
+        if(TRACK_CROSS_NONE != track_cross_phase) { track_cross_reset(); }
         return;
     }
     if(0 == track_running)
     {
-        track_cross_reset();                                // 停车不接管, 也不误判
-        return;
-    }
-    if(TRACK_RING_NONE != track_ring_phase)
-    {
-        track_cross_reset();                                // 环岛优先, 两者不能同时接管
+        if(TRACK_CROSS_NONE != track_cross_phase) { track_cross_reset(); }
+        track_cross_cool_ms = now;
         return;
     }
 
-    // V5.7.4: 进 RUN 的条件 = "脚下的路是好的, 前面的路张开了":
-    //   开口够长 + 入口锚点成立 + 近端这一帧还没有张开(open_near == 0, 说明车还在口外)
-    //   + 宽度模型这帧有支撑(w_fit). 11-30/12-01 两份日志里, 这个组合只在十字接近段出现
-    //   (896 帧里只有 2 段: 35 帧和 55 帧), 弯道不会满足.
-    seen = (uint8)((track_cross_gap_len   >= (uint8)TRACK_CROSS_GAP_MIN) &&
-                   (0 != track_cross_entry_ok) &&
-                   (0 == track_open_near) &&
-                   (track_debug_w_fit >= (uint8)TRACK_CROSS_FIT_MIN));
+    la = (int16)track_lookahead_row;
+    if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
+    if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
+
+    if((0 != track_cross_gap_len) &&
+       ((int16)track_cross_gap_hi <= la) && (la <= (int16)track_cross_gap_lo))
+    {
+        covers_la = 1;
+    }
+    if((0 != track_mid_observed((uint8)la)) && (0 == track_mid_filled[la]))
+    {
+        la_ok = 1;
+    }
 
     switch(track_cross_phase)
     {
-    case TRACK_CROSS_NONE:
-        if((0 != seen) &&
-           (track_cross_ok_below >= (uint8)TRACK_CROSS_OK_BELOW_MIN) &&
-           (0 == track_overexposed))
+        case TRACK_CROSS_NONE:
         {
-            track_cross_confirm ++;
-            if(track_cross_confirm >= (uint8)TRACK_CROSS_CONFIRM_FRAMES)
+            track_cross_path_rows = 0;
+            track_cross_exit_row  = 255U;
+
+            if(0 != element_ref_ring_active())                       /* 环岛优先 */
             {
-                track_cross_phase      = TRACK_CROSS_RUN;
-                track_cross_state_ms   = now;
-                track_cross_confirm    = 0;
-                track_cross_clear      = 0;
-                track_cross_exit_cnt   = 0;
-                track_cross_last_valid = 0;
+                track_cross_confirm = 0;
+                break;
             }
-        }
-        else
-        {
-            track_cross_confirm = 0;
-        }
-        break;
-
-    case TRACK_CROSS_RUN:
-    {
-        uint8 built = track_cross_build();
-
-        if(0 != built)
-        {
-            track_cross_clear = 0;
-        }
-        else
-        {
-            uint8 y;
-
-            // 本帧没有可信几何(白区已经把入口锚点吃掉): 把上一帧画的路原样铺回去.
-            // 只要"路口还开着"就继续铺 —— 白区盖住哪一行, 哪一行就得有路, 不能一帧没锚点就交回基础中线.
-            if(0 != track_cross_last_valid)
+            if((now - track_cross_cool_ms) < (uint32)TRACK_CROSS_COOLDOWN_MS)
             {
-                for(y = track_cross_last_lo; y <= track_cross_last_hi; y ++)
+                track_cross_confirm = 0;
+                break;
+            }
+            if((0 != track_cross_gap_len) &&
+               (track_cross_gap_len   >= (uint8)TRACK_CROSS_BAND_MIN_ROWS) &&
+               (track_cross_lane_below >= (uint8)TRACK_CROSS_LANE_MIN) &&
+               (track_cross_lane_above >= (uint8)TRACK_CROSS_LANE_MIN) &&
+               (track_cross_gap_lo     >= (uint8)TRACK_CROSS_NEAR_GATE) &&
+               (0 == track_overexposed))
+            {
+                track_cross_confirm ++;
+                if(track_cross_confirm >= (uint8)TRACK_CROSS_CONFIRM_FRAMES)
                 {
-                    track_mid_fixed[y] = (uint8)track_cross_last_path[y];
-                    track_mid_src[y]   = TRACK_MID_ELEMENT;
+                    if(0 != track_cross_lock_line())
+                    {
+                        track_cross_phase    = TRACK_CROSS_RUN;
+                        track_cross_state_ms = now;
+                        track_cross_covered  = 0;
+                        track_cross_clear    = 0;
+                        track_cross_confirm  = 0;
+                        track_cross_abort    = 0;
+                        track_cross_gone     = 0;
+                        track_cross_lock_lo  = track_cross_gap_lo;
+                        printf("XC,%lu,%u,%u,%u,%u,%d,%d\r\n",
+                               (unsigned long)now,
+                               (unsigned)track_cross_gap_lo, (unsigned)track_cross_gap_hi,
+                               (unsigned)track_cross_lane_below, (unsigned)track_cross_lane_above,
+                               (int)track_cross_lock_x0, (int)track_cross_lock_s);
+                    }
+                    else
+                    {
+                        track_cross_confirm = 0;                     /* 拟合不出直线就不接管 */
+                    }
                 }
-                track_cross_path_rows =
-                    (uint8)((int16)track_cross_last_hi - (int16)track_cross_last_lo + 1);
             }
-        }
-
-        // 退出条件改成看"路口还开不开", 不再看"这一帧有没有锚点"
-        if(track_open_rows >= (uint8)TRACK_CROSS_KEEP_ROWS)
-        {
-            track_cross_clear = 0;
-        }
-        else if(track_cross_clear < 255U)
-        {
-            track_cross_clear ++;
-        }
-
-        if((track_cross_clear >= (uint8)TRACK_CROSS_CLEAR_FRAMES) ||
-           ((now - track_cross_state_ms) >= (uint32)TRACK_CROSS_MAX_MS))
-        {
-            track_cross_phase    = TRACK_CROSS_EXIT;
-            track_cross_state_ms = now;
-            track_cross_exit_cnt = (uint8)TRACK_CROSS_BLEND_FRAMES;
-        }
-        break;
-    }
-
-    case TRACK_CROSS_EXIT:
-    default:
-    {
-        uint8 y;
-
-        if(0 != track_cross_last_valid)
-        {
-            uint8 k = (uint8)((uint8)TRACK_CROSS_BLEND_FRAMES - track_cross_exit_cnt + 1U);
-
-            if(k > (uint8)TRACK_CROSS_BLEND_FRAMES) { k = (uint8)TRACK_CROSS_BLEND_FRAMES; }
-
-            for(y = track_cross_last_lo; y <= track_cross_last_hi; y ++)
+            else
             {
-                int16 base = (int16)track_mid_fixed[y];
-                int16 elem = track_cross_last_path[y];
-                int32 out  = ((int32)elem * (int32)((uint8)TRACK_CROSS_BLEND_FRAMES - k))
-                           + ((int32)base * (int32)k);
-                int16 v    = (int16)(out / (int32)TRACK_CROSS_BLEND_FRAMES);
-
-                if(v < 0)             { v = 0; }
-                if(v > (TRACK_W - 1)) { v = TRACK_W - 1; }
-                track_mid_fixed[y] = (uint8)v;
-                track_mid_src[y]   = TRACK_MID_ELEMENT;
+                track_cross_confirm = 0;
             }
+            break;
         }
 
-        if(track_cross_exit_cnt > 0U)
+        case TRACK_CROSS_RUN:
         {
-            track_cross_exit_cnt --;
+            if(0 != covers_la) { track_cross_covered = 1; }
+
+            if(0 != element_ref_ring_active())                       /* 环岛接管: 十字立刻让位 */
+            {
+                track_cross_abort = 3;
+            }
+
+            if((now - track_cross_state_ms) >= (uint32)TRACK_CROSS_HOLD_MS)
+            {
+                track_cross_abort = 1;                               /* 超时 */
+            }
+            else if((0 == track_cross_covered) &&
+                    ((now - track_cross_state_ms) >= (uint32)TRACK_CROSS_NOCOVER_MS))
+            {
+                track_cross_abort = 2;                               /* 800 ms 都没压到前瞻行 */
+            }
+            if(0 == track_cross_gap_len)
+            {
+                if(track_cross_gone < 255U) { track_cross_gone ++; }
+            }
+            else
+            {
+                track_cross_gone = 0;
+            }
+
+            if((0 == track_cross_abort) && (0 != track_cross_covered) &&
+               (track_cross_gone >= (uint8)TRACK_CROSS_GONE_FRAMES))
+            {
+                track_cross_clear = (uint8)TRACK_CROSS_CLEAR_FRAMES;   /* 白带整个消失 = 已经过完了 */
+            }
+            else if((0 != track_cross_covered) && (0 == covers_la) && (0 != la_ok))
+            {
+                dx = (int16)((int16)track_mid_fixed[la] - track_cross_line_x(la));
+                if((dx >= -(int16)TRACK_CROSS_EXIT_TOL) && (dx <= (int16)TRACK_CROSS_EXIT_TOL))
+                {
+                    if(track_cross_clear < 255U) { track_cross_clear ++; }
+                }
+                else
+                {
+                    track_cross_clear = 0;
+                }
+            }
+            else
+            {
+                track_cross_clear = 0;
+            }
+
+            if((0 != track_cross_abort) ||
+               (track_cross_clear >= (uint8)TRACK_CROSS_CLEAR_FRAMES))
+            {
+                track_cross_phase    = TRACK_CROSS_EXIT;
+                track_cross_exit_cnt = (uint8)TRACK_CROSS_BLEND_FRAMES;
+                if(255U != track_cross_gap_hi) { track_cross_exit_row = track_cross_gap_hi; }
+                if(255U != track_cross_lock_lo)
+                {
+                    track_cross_path_rows = track_cross_write_line(track_cross_lock_lo);
+                }
+                printf("XE,%lu,%u,%u,%d,%d\r\n",
+                       (unsigned long)now, (unsigned)track_cross_abort,
+                       (unsigned)track_cross_clear,
+                       (int)track_cross_lock_x0, (int)track_cross_lock_s);
+                break;
+            }
+
+            if(255U != track_cross_gap_lo) { track_cross_lock_lo = track_cross_gap_lo; }
+            if(255U != track_cross_lock_lo)
+            {
+                track_cross_path_rows = track_cross_write_line(track_cross_lock_lo);
+            }
+            break;
         }
-        else
+
+        case TRACK_CROSS_EXIT:
+        {
+            if(255U != track_cross_lock_lo)
+            {
+                uint8 k = (uint8)((uint8)TRACK_CROSS_BLEND_FRAMES - track_cross_exit_cnt + 1U);
+                int16 y;
+
+                if(k > (uint8)TRACK_CROSS_BLEND_FRAMES) { k = (uint8)TRACK_CROSS_BLEND_FRAMES; }
+                for(y = (int16)track_cross_lock_lo; y >= 0; y --)
+                {
+                    int32 elem = (int32)track_cross_line_x(y);
+                    int32 base = (int32)track_mid_fixed[y];
+                    int32 out  = (elem * (int32)((uint8)TRACK_CROSS_BLEND_FRAMES - k))
+                               + (base * (int32)k);
+                    out = out / (int32)TRACK_CROSS_BLEND_FRAMES;
+                    if(out < 0)             { out = 0; }
+                    if(out > (TRACK_W - 1)) { out = (TRACK_W - 1); }
+                    track_mid_fixed[y]  = (uint8)out;
+                    track_mid_src[y]    = TRACK_MID_ELEMENT;
+                    track_mid_filled[y] = 0;
+                }
+                track_cross_path_rows = (uint8)((int16)track_cross_lock_lo + 1);
+            }
+
+            if(track_cross_exit_cnt > 0U) { track_cross_exit_cnt --; }
+            if(0U == track_cross_exit_cnt)
+            {
+                track_cross_phase     = TRACK_CROSS_NONE;
+                /* abort=2 = 从头到尾没压到前瞻行 -> 那不是十字（环里的宽白/接缝），不设冷却，
+                   免得它把紧接着的真十字挡在冷却里（2026-12-07 csim 实测：第 4 次十字被吃掉） */
+                track_cross_cool_ms   = (2U == track_cross_abort) ? 0U : now;
+                track_cross_path_rows = 0;
+                track_cross_confirm   = 0;
+                track_cross_covered   = 0;
+                track_cross_clear     = 0;
+                track_cross_lock_lo   = 255U;
+                track_cross_type      = TRACK_CROSS_TYPE_NONE;
+            }
+            break;
+        }
+
+        default:
         {
             track_cross_phase = TRACK_CROSS_NONE;
+            break;
         }
-        break;
     }
+
+    if(TRACK_CROSS_RUN == track_cross_phase)
+    {
+        track_cross_slope = track_cross_lock_s;
+        if((track_cross_lock_s >= (int16)TRACK_CROSS_OBLIQUE_SLOPE) ||
+           (track_cross_lock_s <= -(int16)TRACK_CROSS_OBLIQUE_SLOPE))
+        {
+            track_cross_type = TRACK_CROSS_TYPE_OBLIQUE;
+        }
+        else
+        {
+            track_cross_type = TRACK_CROSS_TYPE_STRAIGHT;
+        }
     }
 }
+
 
 void track_process (void)
 {

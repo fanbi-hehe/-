@@ -99,6 +99,8 @@ def main():
                     help="PGM glob，可多次给（每段单独跑）")
     ap.add_argument("--csv", help="把逐帧结果写到这个 CSV（只写最后一段）")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--trace", action="store_true",
+                    help="把固件里 printf 的跟踪行（X*/R* 等）原样打出来，串口上看到的就是这些")
     a = ap.parse_args()
 
     tmp = tempfile.mkdtemp(prefix="csim_")
@@ -118,6 +120,10 @@ def main():
             if r.returncode != 0:
                 print(r.stdout + r.stderr, file=sys.stderr)
                 raise SystemExit("csim 运行失败")
+            if a.trace:
+                for line in r.stdout.splitlines():
+                    if line[:1] in ("X", "R"):
+                        print("  " + line)
 
             import csv
             try:

@@ -433,6 +433,11 @@ int core0_main(void)
                 printf("speed filter=%u (0 raw, 1 avg3, 2 avg5, 3 ema)\r\n",
                        (unsigned)control_get_speed_filter());
             }
+            else if(ch == '3')                                  // V5.19: 十字直线锁线开关
+            {
+                track_cross_set_enable((uint8)(0 == track_cross_get_enable()));
+                printf("cross_lock=%u\r\n", (unsigned)track_cross_get_enable());
+            }
             else if((ch == 'z') || (ch == 'Z'))
             {
                 if(CTRL_IDLE != control_get_state())

@@ -281,6 +281,27 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_OBLIQUE_SLOPE   (2000)      // |Ð±ÂÊ| >= ´ËÖµ(0.001 px/ÐÐ, ¼´ 2 px/ÐÐ) ¼ÇÐ±Èë
 #define TRACK_CROSS_OBLIQUE_OFFSET  (20)        // ³ö¿ÚÖÐÐÄÓëÈë¿ÚÑÓ³¤ÏßÆ«²î >= ´ËÖµ ¼ÇÐ±Èë
 
+// V5.19 Ê®×ÖÖ±ÏßËøÏß£¨È¡´ú V5.7 µÄ Hermite£©¡£ÅÐ¾ÝÀ´×Ô 2026-12-04 ÊÖÍÆÊÓÆµ 723 Ö¡ÀëÏß¸´Ëã£º
+//   °×´ø + ´øÉÏÏÂ·½¶¼ÓÐ³µµÀÐÐ + ´ø½üÑØ >= 36£¬Á¬Ðø 2 Ö¡ -> 4/4 ´ÎÊ®×ÖÈ«²¿ÃüÖÐ¡¢»·¶ÎÁãÎó´¥¡£
+// µ÷²ÎË³Ðò£ºÏÈ¿´ XC/XE ´òÓ¡£¨´®¿Ú£©£¬ÔÙ¶¯ÕâÀïµÄÊý£»Ò»´ÎÖ»¸ÄÒ»¸ö¡£
+#define TRACK_CROSS_BAND_ROW_LO     (20)        // °×´øËÑË÷ÐÐÇø¼ä(Ô¶)
+#define TRACK_CROSS_BAND_ROW_HI     (104)       // °×´øËÑË÷ÐÐÇø¼ä(½ü)
+#define TRACK_CROSS_BAND_MIN_ROWS   (10)       // °×´ø×î¶ÌÐÐÊý£¨47cm ÉîµÄÊ®×ÖÊµ²â 26~34 ÐÐ£»7 ÐÐµÄ±¡°×ÌõÊÇ»·ÀïµÄ¼Ù´ø£©         // °×´ø×î¶ÌÐÐÊý
+#define TRACK_CROSS_BAND_PCT        (160)       // Êµ²â¿í > 160% Ä£ÐÍËã°×´ø
+#define TRACK_CROSS_LANE_PCT_LO     (60)        // ³µµÀÐÐ: ¿í >= 60% Ä£ÐÍ
+#define TRACK_CROSS_LANE_PCT_HI     (160)       // ³µµÀÐÐ: ¿í <= 160% Ä£ÐÍ
+#define TRACK_CROSS_LANE_SPAN       (6)         // ´øÉÏÏÂ¸÷Í³¼Æ¼¸ÐÐ
+#define TRACK_CROSS_LANE_ROW_HI     (110)       // ´øÏÂ·½³µµÀÐÐµÄËÑË÷ÏÂÏÞ(ÔÙ½ü¾ÍÊÇ³µµ×)
+#define TRACK_CROSS_LANE_MIN        (2)         // ´øÉÏÏÂ¸÷ÖÁÉÙ¼¸ÐÐ³µµÀÐÐ
+#define TRACK_CROSS_NEAR_GATE       (36)        // ´ø½üÑØ(ÐÐºÅ´ó) >= ´ËÖµ²Å½Ó¹Ü
+#define TRACK_CROSS_FIT_SPAN        (12)        // ÄâºÏÈë¿ÚÖ±ÏßÊ±ÔÚ´øÏÂ·½ÕÒ¼¸ÐÐ
+#define TRACK_CROSS_FIT_MIN_ROWS    (3)         // ×îÉÙ¼¸ÐÐ²ÅÄâºÏ
+#define TRACK_CROSS_EXIT_TOL        (12)        // ³ö¿Ú: Êµ²âÖÐÏßÓëËøÏß²î <= ´ËÖµ(px)
+#define TRACK_CROSS_HOLD_MS         (2500U)     // µ¥´Î½Ó¹ÜÉÏÏÞ
+#define TRACK_CROSS_NOCOVER_MS      (800U)      // ÕâÃ´¾Ã»¹Ã»Ñ¹µ½Ç°Õ°ÐÐ¾Í·ÅÆú
+#define TRACK_CROSS_COOLDOWN_MS     (800U)      // ÍË³öÀäÈ´
+#define TRACK_CROSS_GONE_FRAMES     (12)        // °×´øÁ¬ÐøÏûÊ§ÕâÃ´¶àÖ¡ = ÒÑ¾­¹ýÍê£¨·ÀËøÏß´ø½ø»·£©
+
 typedef enum
 {
     TRACK_CROSS_NONE = 0,       // 0 ÆÕÍ¨Ñ­¼£
@@ -305,6 +326,9 @@ extern int16 track_cross_slope;         // ±¾Ö¡Èë¿ÚÐ±ÂÊ, µ¥Î» 0.001 px/ÐÐ(Õý = Í
 extern uint8 track_cross_path_rows;     // ±¾Ö¡±»ÔªËØÂ·¾¶¸²¸ÇµÄÐÐÊý(0 = Ã»½Ó¹Ü)
 extern uint8 track_debug_w_resid;       // Êµ²â¿íÏà¶Ô"¶³½á a"µÄºÏ¸ñÐÐÕ¼±È(%), ÓÃÀ´Ñé a=1390
 void  track_cross_reset(void);
+void  track_cross_set_enable(uint8 en);     // V5.19: ÔËÐÐÆÚ¿ª¹Ø(´®¿Ú '3'), Ä¬ÈÏ TRACK_CROSS_ENABLE
+uint8 track_cross_get_enable(void);
+
 
 // V5.4.4: ÓÃÉÏÒ»Ö¡µÄ¿ª¿ÚÁ¿·´¹ýÀ´Õ¢×¡ a µÄÑ§Ï°.
 // 2026-11-29 Êµ²â: Ê®×Ö 6 Ö¡×ÔÓÉÄâºÏ³ö a=1729~2029(±È±ê¶¨Öµ¸ß 2%~19%), w_fit È´ÓÐ 61~89 ¡ª¡ª

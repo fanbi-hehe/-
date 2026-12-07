@@ -1,4 +1,4 @@
-﻿/* csim_harness.c -- 在 PC 上用 gcc 跑固件的 track.c + element_ref.c 做离线回归。
+/* csim_harness.c -- 在 PC 上用 gcc 跑固件的 track.c + element_ref.c 做离线回归。
  *
  * 目的：新写的 C 代码（尤其参考实现环岛）在上车前先用真实录像帧跑一遍，
  * 和 Python 侧 ref_entry_probe 的窗口对比，避免"烧一次->看一次现象"的低效循环。
@@ -63,6 +63,8 @@ int main(int argc, char **argv)
         track_clear();
         element_ref_init();
         track_set_running(1);
+        /* V5.19: 十字直线锁线默认关; 设环境变量 CSIM_CROSS=1 才打开（环岛回归不受影响） */
+        track_cross_set_enable(getenv("CSIM_CROSS") ? 1U : 0U);
         {
         FILE *of = (argc > 2) ? fopen(argv[2], "w") : stdout;
         fprintf(of, "frame,thr,open_rows,w_fit,dev,path,la_src,ring_act,ring_dir,ring_ph,jL,jR,missL,missR,off,el_act,el_ty,el_base,el_hold,bl,br,valley,corner,frames,rings,lfail,rfail,l40,r40,m40,l59,r59,m59,l70,r70,m70\n");
