@@ -139,6 +139,7 @@ static uint8  track_cross_lock_rows   = 0;          // 参与拟合的行数
 static uint8  track_cross_lock_lo     = 255U;       // 锁线覆盖到哪一行(带近沿)
 static uint8  track_cross_abort       = 0;          // 退出原因: 0=正常 1=超时 2=没压到前瞻行 3=环岛接管
 static uint8  track_cross_gone        = 0;          // 白带连续消失帧数
+static uint32 track_cross_ring_ms     = 0;          // 最近一次环岛激活的时刻
 
 void track_cross_reset (void);                      // 定义在后面, track_clear() 要先用到
 
@@ -2621,6 +2622,11 @@ static void track_cross_process (void)
         return;
     }
 
+    if(0 != element_ref_ring_active())
+    {
+        track_cross_ring_ms = now;                              /* 环岛在跑: 记时刻, 十字让位 */
+    }
+
     la = (int16)track_lookahead_row;
     if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
     if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
@@ -2645,6 +2651,12 @@ static void track_cross_process (void)
             if(0 != element_ref_ring_active())                       /* 环岛优先 */
             {
                 track_cross_confirm = 0;
+                break;
+            }
+            if((0U != track_cross_ring_ms) &&
+               ((now - track_cross_ring_ms) < (uint32)TRACK_CROSS_RING_GUARD_MS))
+            {
+                track_cross_confirm = 0;                             /* 环岛刚结束: 那一片白不是十字 */
                 break;
             }
             if((now - track_cross_cool_ms) < (uint32)TRACK_CROSS_COOLDOWN_MS)
@@ -2758,9 +2770,15 @@ static void track_cross_process (void)
             }
 
             if(255U != track_cross_gap_lo) { track_cross_lock_lo = track_cross_gap_lo; }
-            if(255U != track_cross_lock_lo)
+            /* 关键: 白带还没压到前瞻行时一个像素都不写（前瞻行看到的是真车道）。
+               环岛口/环出口那种"像白带但不是十字"的片段因此对控制完全无影响。 */
+            if((255U != track_cross_lock_lo) && (la <= (int16)track_cross_lock_lo))
             {
                 track_cross_path_rows = track_cross_write_line(track_cross_lock_lo);
+            }
+            else
+            {
+                track_cross_path_rows = 0;
             }
             break;
         }
