@@ -146,7 +146,7 @@ int core0_main(void)
     vision_last_tick = system_tick_ms;
 
     printf("\r\nready: IDLE, base=%d\r\n", (int)control_get_base_cmd());
-    printf("uart: c=calib r=run s=stop w/x=base [/]=LA Z=log ?=elem ==ovl /*=steer "
+    printf("uart: c=calib r=run s=stop w/x=base [/]=LA Z=log :=cross ?=elem ==ovl /*=steer "
            "v=dump j=img b=base p=st i=thr #=live\r\n");
 
     while (TRUE)
@@ -433,7 +433,7 @@ int core0_main(void)
                 printf("speed filter=%u (0 raw, 1 avg3, 2 avg5, 3 ema)\r\n",
                        (unsigned)control_get_speed_filter());
             }
-            else if(ch == '3')                                  // V5.19: 十字直线锁线开关
+            else if(ch == ':')                                  // V5.19: 十字锁线开关（'0'~'3' 被显示模式占用）
             {
                 track_cross_set_enable((uint8)(0 == track_cross_get_enable()));
                 printf("cross_lock=%u\r\n", (unsigned)track_cross_get_enable());
