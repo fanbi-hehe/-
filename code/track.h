@@ -272,7 +272,7 @@ void  track_set_running(uint8 running);
                                                 //   所以这一条仍然把弯道挡在外面.
 #define TRACK_CROSS_CONFIRM_FRAMES  (2)         // 进 APPROACH 的连续确认帧数
 #define TRACK_CROSS_CLEAR_FRAMES    (2)         // 出口确认帧（原 4：X2->X3 只隔 0.2 m，4 帧太慢）
-#define TRACK_CROSS_BLEND_FRAMES    (8)         // 出口斜坡帧数（原 3 太快；实测交回时差 40~60 px）         // 退出时与新基础中线融合的帧数
+#define TRACK_CROSS_BLEND_FRAMES    (16)        // 出口斜坡帧数（8 帧=160ms 在 base20 太陡）
 #define TRACK_CROSS_MAX_MS          (3500U)     // 单次接管总时长上限
 #define TRACK_CROSS_FIT_ROWS        (6)         // 入口斜率拟合行数(近->远)
 #define TRACK_CROSS_EXIT_FIT_ROWS   (3)         // 出口斜率拟合行数
@@ -301,7 +301,7 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_HOLD_MS         (2500U)     // 单次接管上限
 #define TRACK_CROSS_NOCOVER_MS      (800U)      // 这么久还没压到前瞻行就放弃
 #define TRACK_CROSS_COOLDOWN_MS     (250U)      // 退出冷却（原 800：相邻两个十字只隔 1 s）
-#define TRACK_CROSS_GONE_FRAMES     (12)
+#define TRACK_CROSS_GONE_FRAMES     (6)         // 白带消失这么多帧 = 出口（距离事件，和速度无关）
 #define TRACK_CROSS_RING_GUARD_MS   (1200U)     // 环岛结束后的静默期，这段时间不判十字        // 白带连续消失这么多帧 = 已经过完（防锁线带进环）
 
 typedef enum

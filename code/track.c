@@ -2606,9 +2606,7 @@ static void track_cross_process (void)
 {
     uint32 now = system_tick_ms;
     int16  la;
-    int16  dx;
     uint8  covers_la = 0;
-    uint8  la_ok     = 0;
 
     if(0 == track_cross_enable)
     {
@@ -2636,11 +2634,6 @@ static void track_cross_process (void)
     {
         covers_la = 1;
     }
-    if((0 != track_mid_observed((uint8)la)) && (0 == track_mid_filled[la]))
-    {
-        la_ok = 1;
-    }
-
     switch(track_cross_phase)
     {
         case TRACK_CROSS_NONE:
@@ -2721,6 +2714,10 @@ static void track_cross_process (void)
             {
                 track_cross_abort = 2;                               /* 800 ms 都没压到前瞻行 */
             }
+            /* 出口只看几何: 白带整个从 [20,104] 消失 = 车已经开过这个十字。
+               2026-12-07 高速不可用的根因: 原来还有一条"前瞻行看见实测中线且与锁线一致就退"，
+               速度一高白带几百毫秒就扫过前瞻行，那条先满足 -> 锁线只覆盖十字的一半就松手。
+               带子消失是距离事件，和速度无关，base 14~20 行为一致。 */
             if(0 == track_cross_gap_len)
             {
                 if(track_cross_gone < 255U) { track_cross_gone ++; }
@@ -2729,27 +2726,10 @@ static void track_cross_process (void)
             {
                 track_cross_gone = 0;
             }
-
             if((0 == track_cross_abort) && (0 != track_cross_covered) &&
                (track_cross_gone >= (uint8)TRACK_CROSS_GONE_FRAMES))
             {
-                track_cross_clear = (uint8)TRACK_CROSS_CLEAR_FRAMES;   /* 白带整个消失 = 已经过完了 */
-            }
-            else if((0 != track_cross_covered) && (0 == covers_la) && (0 != la_ok))
-            {
-                dx = (int16)((int16)track_mid_fixed[la] - track_cross_line_x(la));
-                if((dx >= -(int16)TRACK_CROSS_EXIT_TOL) && (dx <= (int16)TRACK_CROSS_EXIT_TOL))
-                {
-                    if(track_cross_clear < 255U) { track_cross_clear ++; }
-                }
-                else
-                {
-                    track_cross_clear = 0;
-                }
-            }
-            else
-            {
-                track_cross_clear = 0;
+                track_cross_clear = (uint8)TRACK_CROSS_CLEAR_FRAMES;
             }
 
             if((0 != track_cross_abort) ||
