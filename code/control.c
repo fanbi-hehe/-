@@ -63,6 +63,8 @@ static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
 static float ctrl_trend_lag_f = 0.0f;   // [V5.33] 老定义 trend 的同类滤波(环岛窗口用)
+static uint32 ctrl_ring_exit_ms = 0;    // [V5.37] 环岛窗口 1->0 的时刻(LOST 宽限用)
+static uint8  ctrl_ring_win_last = 0;   // [V5.37] 上一帧的环岛窗口状态
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
 static float ctrl_dev_kp_ref = CTRL_DEV_KP_DEFAULT;   // V5.4.6: 用户调的绑定参数(在 REF_ROW 上)
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
@@ -865,6 +867,8 @@ void control_vision_update (void)
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
         ctrl_trend_lag_f = 0.0f;
+        ctrl_ring_exit_ms = 0;
+        ctrl_ring_win_last = 0;
         ctrl_dev_rate_reset();
         ctrl_element_active_last = 0;
         ctrl_element_hold_last   = 0;
@@ -984,15 +988,31 @@ void control_vision_update (void)
             // 十字里本来就没有中线可用, 所以这里按 HOLD 语义继续走: 转向保持进入元素时的值,
             // 速度降到 CTRL_ELEMENT_LOST_SCALE(60%), 盲走时长由元素层 2500 ms 上限兜住。
             // 元素窗口外仍然是原来的"刹车停车", 不会变成任何情况都盲走。
-            if(element_guidance.active)
+            /* [V5.37] "刚掉线"的判定: 元素窗口内, 或环岛窗口刚结束的宽限期内。
+             * 宽限的必要性: 环岛出口是一整片白, RECOVERY 清窗口时视野往往还是 LOST,
+             * 这时如果按"元素窗口外"处理就是 base=0 -> 车停在出口(2026-12-08 22:54 右环)。 */
+            if((0 != element_guidance.active) ||
+               ((0 != ctrl_ring_exit_ms) &&
+                ((now - ctrl_ring_exit_ms) < (uint32)CTRL_RING_LOST_GRACE_MS)))
             {
-                if(0 == ctrl_element_active_last)
+                /* [V5.37] 采样时刻从"元素激活那帧"改成"刚进入 LOST 那一帧":
+                 * 原来取的是 ENTRY 时的转向(到出环已经是 5 s 前的旧值, 实测约 -50),
+                 * 加 EXIT2 的 +50 正好 0 -> 出环没有拐弯信号。 */
+                if((0 == ctrl_element_active_last) ||
+                   (TRACK_PATH_LOST != ctrl_last_path_state))
                 {
                     ctrl_element_hold_ratio = ctrl_turn_ratio;
                 }
                 ctrl_ratio_limited(ctrl_element_hold_ratio
                     + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
-                ctrl_base_f = (float)ctrl_base_cmd;     // 不在这里缩; 下面的元素块按 LOST 系数缩
+                if(0 != element_guidance.active)
+                {
+                    ctrl_base_f = (float)ctrl_base_cmd;  // 下面的元素块按 LOST 系数缩
+                }
+                else
+                {
+                    ctrl_base_f = (float)ctrl_base_cmd * CTRL_ELEMENT_LOST_SCALE;
+                }
                 ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
                 break;
             }
@@ -1083,6 +1103,14 @@ void control_vision_update (void)
         }
     }
 #endif
+
+    /* [V5.37] 记环岛窗口的下降沿, 给 LOST 宽限用 */
+    {
+        uint8 win = ctrl_ring_window();
+
+        if((0 == win) && (0 != ctrl_ring_win_last)) { ctrl_ring_exit_ms = now; }
+        ctrl_ring_win_last = win;
+    }
 
     ctrl_last_path_state = path_state;
 }
