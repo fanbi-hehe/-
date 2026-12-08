@@ -191,6 +191,12 @@
 
 #define CTRL_BASE_DEFAULT       (14)
 #define CTRL_BASE_MAX           (120)
+/* 2026-12-08: 慢启动. 电机最开始那一下响应不好(一顿/一轮先动), 原来 0->24 只要 0.24 s,
+ * 等于一步到位. 现在起步 CTRL_SOFT_START_MS 内把 base 按时间线性放开:
+ *     base_cap = base_target * t / CTRL_SOFT_START_MS
+ * 1 s 从 0 到 24 就是 0.48/帧 —— 比 CTRL_RAMP(2/帧) 慢 4 倍, 由它主导.
+ * 设 0 就关掉慢启动, 回到 2/帧. */
+#define CTRL_SOFT_START_MS      (1000U)
 #define CTRL_RAMP               (2.0f)
 #define CTRL_WHITEOUT_MIN_SCALE (0.70f)
 #define CTRL_WHITEOUT_FOLLOW_SCALE (0.70f)

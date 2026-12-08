@@ -1039,6 +1039,7 @@ void control_task (void)
     uint32 now = system_tick_ms;
     float diff;
     float base_target;
+    float ramp_target;
     float ratio_abs;
 
     encoder_update();
@@ -1157,15 +1158,32 @@ void control_task (void)
         ctrl_limit_reason = ctrl_plan_limit_reason;
     }
 
-    if(ctrl_base_out_f < base_target)
+    /* 2026-12-08: 慢启动. 起步 1 s 内把 ramp 的目标按时间线性放开.
+     * 用 ctrl_start_tick(control_start 里记的), 不新增计时器. */
+    ramp_target = base_target;
+#if (CTRL_SOFT_START_MS > 0)
+    if(CTRL_RUN == ctrl_state)
+    {
+        uint32 el = now - ctrl_start_tick;
+
+        if(el < (uint32)CTRL_SOFT_START_MS)
+        {
+            float cap = base_target * (float)el / (float)CTRL_SOFT_START_MS;
+
+            if(ramp_target > cap) { ramp_target = cap; }
+        }
+    }
+#endif
+
+    if(ctrl_base_out_f < ramp_target)
     {
         ctrl_base_out_f += CTRL_RAMP;
-        if(ctrl_base_out_f > base_target) { ctrl_base_out_f = base_target; }
+        if(ctrl_base_out_f > ramp_target) { ctrl_base_out_f = ramp_target; }
     }
-    else if(ctrl_base_out_f > base_target)
+    else if(ctrl_base_out_f > ramp_target)
     {
         ctrl_base_out_f -= CTRL_RAMP;
-        if(ctrl_base_out_f < base_target) { ctrl_base_out_f = base_target; }
+        if(ctrl_base_out_f < ramp_target) { ctrl_base_out_f = ramp_target; }
     }
 
     diff = ctrl_base_out_f * ctrl_turn_ratio;

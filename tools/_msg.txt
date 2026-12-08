@@ -1,0 +1,15 @@
+feat(ctrl): 慢启动 1 s —— 起步把 base 按时间线性放开
+
+用户: "电机最开始响应有点问题, 慢启动 1 秒就行".
+
+原来: ctrl_base_out_f 每帧 +2(CTRL_RAMP), 0->24 只要 12 帧 = 0.24 s, 等于一步到位,
+      电机从静止被硬拽到 24 档, 加上两轮起步不一致, 就是"最开始响应有问题".
+
+现在: 起步 CTRL_SOFT_START_MS(1000 ms) 内把 ramp 目标压成 base_target * t/T,
+      1 s 从 0 到 24 是 0.48/帧, 比 2/帧 慢 4 倍, 由它主导; 之后照常 2/帧.
+- 复用 ctrl_start_tick(control_start 已记), 不新增计时器; 重新 r 会重新计.
+- 起步时 base 小, 差速 = base x ratio 也小, 顺带减轻"两轮起步不一致".
+- 不影响 stall 判据: 它本来就要等 CTRL_STALL_MS 才开始查, 那时 duty 还很低.
+- CTRL_SOFT_START_MS = 0 就关掉.
+
+验证: 发车时看 S 行的 base_out, 应该 1 s 线性爬到 24(而不是 0.25 s 跳上去).
