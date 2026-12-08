@@ -210,6 +210,7 @@ static int16 s_ring_phase = EREF_RING_IDLE;         /* 参考 ImageFlag.image_elem
 static uint16 s_ring_state_frames = 0U;
 static uint8  s_ring_feature_count = 0U;
 static uint8  s_ring_edge_squeezed = 0U;
+static uint8  s_ring_inside_mouth_frames = 0U;      /* [V5.24] INSIDE 里 open_rows 冲高的连续帧数 */
 static int    s_ring_prev_valley_row = -1;
 static uint8  s_ring_home_lost_peak = 0U;           /* CONFIRM/APPROACH 期间本侧丢线峰值 */
 static uint8  s_ring_approach_close_frames = 0U;    /* V5.19: 本侧丢线连续低于阈值(近处出环口)的帧数 */
@@ -240,6 +241,7 @@ static int16 s_st_inside   = EREF_STEER_INSIDE;
 static int16 s_st_exit1    = EREF_STEER_EXIT1;
 static int16 s_st_exit2    = EREF_STEER_EXIT2;
 static uint8 s_log_div = 0U;                        /* 环内日志分频 */
+static uint8 s_log_boot = 0U;                       /* [V5.23] 版本指纹只打一次 */
 static uint8 s_left_ok_frames  = 0U;              /* 左环入口判据连续成立帧数 */
 static uint8 s_right_ok_frames = 0U;              /* 右环入口判据连续成立帧数 */
 static uint8 s_ring_inside_clean = 0U;            /* INSIDE 里几何干净的连续帧数(出环兜底) */
@@ -258,10 +260,19 @@ static void Ring_Set_State (uint8 state)
            (int)s_miss_left, (int)s_miss_right, (int)s_off_line,
            (unsigned)track_open_rows, (unsigned)track_debug_w_fit,
            (int)element_ref_steer_bias(), (unsigned)s_band_lost_l, (unsigned)s_band_lost_r);
+    /* [V5.20] 进 EXIT1/EXIT2 时把出环两个角点(行,列)也打出来:只有 RX 行, 不影响 R/RSET 格式 */
+    if((EREF_RING_EXIT1 == state) || (EREF_RING_EXIT2 == state))
+    {
+        printf("RX,%lu,%u,%d,%d,%d,%d\r\n",
+               (unsigned long)system_tick_ms, (unsigned)state,
+               (int)s_ring_exit1_corner1_row, (int)s_ring_exit1_corner1_col,
+               (int)s_ring_exit1_corner2_row, (int)s_ring_exit1_corner2_col);
+    }
 #endif
     s_ring_phase = (int16)state;
     s_ring_state_frames = 0U;
     s_ring_inside_clean = 0U;
+    s_ring_inside_mouth_frames = 0U;
     s_ring_feature_count = 0U;
     s_ring_home_lost_peak = 0U;
     s_ring_approach_close_frames = 0U;
@@ -269,6 +280,8 @@ static void Ring_Set_State (uint8 state)
 
     if(EREF_RING_CONFIRM == state)
     {
+        s_left_ok_frames = 0U;                  /* 候选已升级为正式环岛，清掉预确认历史 */
+        s_right_ok_frames = 0U;
         s_ring_prev_valley_row = -1;
         s_ring_exit1_corner1_row = -1;
         s_ring_exit1_corner1_col = -1;
@@ -307,6 +320,9 @@ static void Ring_Clear_State (void)
 #endif
     s_rings = 0;
     s_ring_phase = EREF_RING_IDLE;
+    s_ring_inside_mouth_frames = 0U;
+    s_left_ok_frames = 0U;                   /* abort/clear 后不得残留候选占用十字 */
+    s_right_ok_frames = 0U;
     s_ring_inside_clean = 0U;
     s_ring_state_frames = 0U;
     s_ring_feature_count = 0U;
@@ -1253,17 +1269,14 @@ static void Ring_State_Update (void)
         {
             s_ring_entry_corner_row = valley_row;
             s_ring_entry_corner_col = valley_col;
+            /* V5.19: 只有确认已经掠过近处出环口(本侧丢线先降后升),
+               且本侧开口已重新张开(丢线回到接近峰值), 才是前面那个入环口 -> 拐.
+               没掠过近口就出现深拐点 = 锁定时车头已经贴着出环口, 不拐, 继续等前面那个口. */
             if((s_ring_state_frames >= 1U)
                && ((valley_row > 68)
                    || ((s_ring_prev_valley_row >= 0)
                        && ((s_ring_prev_valley_row - valley_row) > 6))))
             {
-                /* V5.19: 只有确认已经掠过近处出环口(本侧丢线先降后升),
-                   且本侧开口已重新张开(丢线回到接近峰值), 才是前面那个入环口 -> 拐.
-                   没掠过近口就出现深拐点 = 锁定时车头已经贴着出环口,
-                   不拐, 继续直行等前面那个口.
-                   2026-12-04 两次实车: 20:14 左环 12 帧就拐(错, 近口 bl 只降到 38),
-                   20:14 / 21:21 右环近口 br 先降到 12~17 再回 61 才是入环口 */
                 if(0U != s_ring_near_mouth_passed)
                 {
                     if((uint16)((uint16)home_lost + (uint16)EREF_ENTRY_LOST_TOL) >=
@@ -1336,6 +1349,30 @@ static void Ring_State_Update (void)
             break;
         }
 
+        /* [V5.24] 出环口识别。2026-12-08 三个窗口实测: 出环那一段整幅变白,
+           track_open_rows 从 ~20 冲到 50~61 并持续 3~8 帧(右环 fr 261/265、左环 fr 329)。
+           这是"路真开了"的物理标志, 比参考实现的"先收后放"角点稳得多(那张判据 340~365 帧 0 命中)。
+           INSIDE 里命中就认作到出环口, 交给 EXIT1(+100)/EXIT2(+50) 拐出去。 */
+        if((s_ring_state_frames >= EREF_RING_INSIDE_MOUTH_MIN_FRAMES)
+           && (track_open_rows >= (uint16)EREF_RING_INSIDE_MOUTH_OPEN))
+        {
+            if(s_ring_inside_mouth_frames < 255U) { s_ring_inside_mouth_frames ++; }
+            if(s_ring_inside_mouth_frames >= EREF_RING_INSIDE_MOUTH_FRAMES)
+            {
+#if EREF_LOG_ENABLE
+                printf("RXM,%lu,%u,%u,%u,%u\r\n", (unsigned long)system_tick_ms,
+                       (unsigned)track_open_rows, (unsigned)s_ring_state_frames,
+                       (unsigned)s_band_lost_l, (unsigned)s_band_lost_r);
+#endif
+                Ring_Set_State(EREF_RING_EXIT1);
+                break;
+            }
+        }
+        else
+        {
+            s_ring_inside_mouth_frames = 0U;
+        }
+
         /* 兜底: 出环拐点一直找不到, 但物理上已经出环(几何干净 + 开口消失) -> 结束环岛窗口。
            2026-12-03 实车: 出环后 w_fit=100 / open_rows=0 连续几十帧, 状态还停在 INSIDE,
            车速一直挂在 85%, 而且 element.c 会一直把 V5.14 窗口清掉。 */
@@ -1352,15 +1389,16 @@ static void Ring_State_Update (void)
         {
             s_ring_inside_clean = 0U;
         }
+        /* V5.22: INSIDE 兜底。出环角点判据很脆(2026-12-07/08 实测: 卡死窗口 340~365 帧
+           里 corner1 一次都没命中)，一旦没命中这里原来只是把角点缓存清零重来 -> 车会一直
+           贴着岛绕圈(左环 INSIDE 1453 帧 / 右环 1394 帧)。改成: 超过 400 帧(8 s) 就当已经
+           绕完一圈、强制进 EXIT1，让 +100/+50 把方向松出来，再经 RECOVERY 收尾。 */
         if(s_ring_state_frames >= EREF_RING_INSIDE_MAX_FRAMES)
         {
-            s_ring_state_frames = 0U;
-            s_ring_exit1_corner1_row = -1;
-            s_ring_exit1_corner1_col = -1;
-            s_ring_exit1_corner2_row = -1;
-            s_ring_exit1_corner2_col = -1;
             s_ring_exit1_miss_frames = EREF_EXIT_POINT_HOLD + 1U;
             s_ring_exit2_miss_frames = EREF_EXIT_POINT_HOLD + 1U;
+            Ring_Set_State(EREF_RING_EXIT1);
+            break;
         }
         break;
     }
@@ -1405,7 +1443,9 @@ static void Ring_State_Update (void)
             s_ring_feature_count = 0U;
         }
 
-        if((s_ring_feature_count >= 1U)
+        /* V5.22: 再加最小帧数，保证 +100 段真的有时间作用到车上 */
+        if((s_ring_state_frames >= EREF_RING_EXIT1_MIN_FRAMES)
+           && (s_ring_feature_count >= 1U)
            && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
         {
@@ -1441,9 +1481,13 @@ static void Ring_State_Update (void)
         Ring_Update_Exit_Point(c2r, c2c,
             &s_ring_exit1_corner2_row, &s_ring_exit1_corner2_col, &s_ring_exit2_miss_frames);
 
-        if((0 != exit2_row_increased) || (s_ring_state_frames >= EREF_RING_EXIT2_MAX_FRAMES))
+        /* V5.20: 出环转向只有 EXIT1(100)/EXIT2(50) 两段（RECOVERY 的 bias 是 0）, 所以必须先保证 EXIT2 的持续时间.
+           2026-12-07 实车: 右环 EXIT2 只停 1 帧就切 RECOVERY -> 车没拐出去,一直在环里绕; 同一天左环 EXIT2 自然停了 13 帧 -> 正常出环
+           [V5.26] 右环单独放宽到 55 帧: 右环出环口要 ~1.1 s 的 +50 才拐得出去, 而 exit2_row_increased 会提前成立把它截短
+           (2026-12-08 13:36 那次只 16 帧 -> 直直冲出赛道; 13:29 完美那次是 60 帧超时)。 */
+        if((s_ring_state_frames >= EREF_RING_EXIT2_MIN_FRAMES)
+           && ((0 != exit2_row_increased) || (s_ring_state_frames >= EREF_RING_EXIT2_MAX_FRAMES)))
         {
-            /* 参考实现 EXIT2 没有超时（已知坑）；这里加 60 帧兜底，防止卡在出环第二阶段。 */
             Ring_Set_State(EREF_RING_RECOVERY);
         }
         break;
@@ -1456,7 +1500,8 @@ static void Ring_State_Update (void)
         {
             s_ring_feature_count = 0U;
 
-            if((valley_row > EREF_RECOVERY_EXIT_ROW)
+            if((s_ring_state_frames >= EREF_RING_RECOVERY_MIN_FRAMES)
+               && (valley_row > EREF_RECOVERY_EXIT_ROW)
                && (((2U == direction) && (valley_col >= EREF_RECOVERY_RIGHT_EXIT_COL))
                    || ((1U == direction) && (valley_col <= EREF_RECOVERY_LEFT_EXIT_COL))))
             {
@@ -1621,7 +1666,14 @@ void element_ref_init (void)
 
     s_rings = 0;
     s_ring_phase = EREF_RING_IDLE;
+    s_left_ok_frames = 0U;
+    s_right_ok_frames = 0U;
+    s_left_fail = 0U;
+    s_right_fail = 0U;
+    s_log_div = 0U;
+    s_log_boot = 0U;
     s_ring_inside_clean = 0U;
+    s_ring_inside_mouth_frames = 0U;
     s_ring_state_frames = 0U;
     s_ring_feature_count = 0U;
     s_ring_edge_squeezed = 0U;
@@ -1655,6 +1707,18 @@ void element_ref_init (void)
 void element_ref_process (void)
 {
     int i;
+
+#if EREF_LOG_ENABLE
+    /* [V5.23] 开跑第一帧打一行版本指纹：以后核版本直接看日志，不用再翻 ELF/HEX 时间戳。
+       格式 RVER,<版本>,<编译日期>,<编译时间>,INSIDE转向,INSIDE上限帧,EXIT1最少帧 */
+    if(0U == s_log_boot)
+    {
+        s_log_boot = 1U;
+        printf("RVER,%s,%s,%s,%d,%d,%d\r\n", EREF_VERSION_STR, __DATE__, __TIME__,
+               (int)EREF_STEER_INSIDE, (int)EREF_RING_INSIDE_MAX_FRAMES,
+               (int)EREF_RING_EXIT1_MIN_FRAMES);
+    }
+#endif
 
     for(i = 0; i < EREF_H; i ++)
     {
@@ -1691,6 +1755,16 @@ void element_ref_process (void)
 uint8 element_ref_ring_active (void)
 {
     return (uint8)((0 != s_rings) || (EREF_RING_IDLE != s_ring_phase));
+}
+
+uint8 element_ref_ring_candidate (void)
+{
+    /* V5.21: s_left/right_ok_frames 在 track_cross_process() 之前更新。
+       任一方向的初判开始连续成立就占用元素仲裁权，避免十字抢在 10 帧 CONFIRM 之前锁线。
+       初判下一帧不成立会自清计数，不会制造 1.2 s 冷却；若十字已在 RUN，则立即交权，
+       代价是一帧完整初判噪声也可能中止该次十字，需用 XR/XE(abort=3) 在车上专项观察。 */
+    return (uint8)((0 != element_ref_ring_active()) ||
+                   (0U != s_left_ok_frames) || (0U != s_right_ok_frames));
 }
 
 int8 element_ref_ring_dir (void)

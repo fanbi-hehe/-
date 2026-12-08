@@ -17,25 +17,51 @@
 #define CTRL_SPEED_LIMIT_PCT    (20)
 #define CTRL_SPEED_LIMIT        ((int16)((int32)CTRL_SPEED_FULL * CTRL_SPEED_LIMIT_PCT / 100))
 #define CTRL_EXTENDED_SPEED_LIMIT   (60)
-#define CTRL_EXTENDED_SPEED_DEFAULT (0)
+#define CTRL_EXTENDED_SPEED_DEFAULT (1)   /* 2026-12-08: 开, 让直道真能到 24 (限速 24 时会被 24/(1+|ratio|) 压到 22); 上限由随速调度兜住 */
 #define CTRL_FF_LUT_DEFAULT         (0)
 #define CTRL_SPEED_PLANNER_DEFAULT  (0)
+/* ---- 随速调度 (2026-12-08) -------------------------------------------------
+ * 直道 / 弯道 / 元素 三档速度, 只压 base, 完全不碰前瞻行.
+ *   直道: 上限 24;  元素段: 固定 18;  弯道: 按曲率从 24 线性压到 16.
+ *   d2 用滤波值(|d2| EMA tau=100 ms). 实测量程: 直道 0~4 / S 弯 6~11 / 急弯 14.
+ *   d2 <= 5 视为直道; d2 >= 14 压到 16 封底.
+ * 注意: 元素层 element_guidance.active 一旦置位(含误触发/卡住), 这一段就固定给 18;
+ *       直道上只跑 18 就是元素层卡死的信号, 按 `?` 看 el st. */
+#define CTRL_SCHED_ENABLE           (1)
+#define CTRL_SCHED_BASE_STRAIGHT    (24)   /* 2026-12-08 晚: 20 -> 24.
+                                            * [V5.32] 当初 24->20 是因为"环岛接近段也跑这个速度, 24 时环岛锁点/入口判据会漂";
+                                            * 现在 ELEMENT_ENABLE=0, 环岛层整层不跑(候选/锁定都不存在), 这个顾虑不成立;
+                                            * 元素层重新打开时环岛段由 CTRL_SCHED_BASE_RING_REF(18) 兜住, 与本项无关. */
+#define CTRL_SCHED_BASE_ELEMENT     (18)
+#define CTRL_SCHED_BASE_RING_REF    (18)   /* [V5.32] 环岛段速度 = 18 × 相位缩放(入环 12.6/环内 15.3/RECOVERY 17.1)
+                                           * = 13:07 那版(base18)的实际速度；候选期就开始锁，不跟用户阶段速度。 */
+#define CTRL_SCHED_BASE_MIN         (16)
+#define CTRL_SCHED_D2_LO            (5)
+#define CTRL_SCHED_D2_HI            (14)
 
 // 20 ms incremental PI. Floating conversion keeps the same units and formula.
 #define CTRL_SPEED_KP           (9.0f)
-#define CTRL_SPEED_KI           (4.0f)
+#define CTRL_SPEED_KI           (16.0f)  /* 2026-12-08: 4 -> 16. 占空比<->速度约 160 duty/单位,
+                                           * 原来 KI=4 补 4 个单位的轮速差要 40 帧(0.8 s),
+                                           * 发车时两轮起步不一致会把车掰歪; 16 只要 10 帧(0.2 s) */
 #define CTRL_SPEED_FF           (160.0f)
 #define CTRL_SPEED_TRIM_MAX     (4000.0f)
 #define CTRL_DUTY_MAX           (PWM_DUTY_MAX)
 
 #define CTRL_STEER_SIGN         (+1)
+/* 2026-12-08: |dev| >= 这个值时中线已经贴着图像边界(或 187 坏列), 测量不可信,
+ * 转向按这个值算, 不再按比例放大. 实测贴边帧 |turn| 均值 207, 是平时的 3 倍. */
+#define CTRL_DEV_USE_MAX        (88)
 #define CTRL_DEV_KP_DEFAULT     (0.0020f)   /* 2026-12-04 实测: 0.0025 在 base20 直道等幅摆(-35px), 0.0020 立刻收敛 */
 #define CTRL_DEV_KP_REF_ROW     (59U)       // V5.4.6: Kd 的标定行. 59 是 28 cm 机位下与 11-28 的 40 行等价的预瞄点
 #define CTRL_DEV_KP_REF_MM      (403.0f)    // REF_ROW 到车头的距离(mm), 来自实测行->距离表
 /* 随速增益衰减 (2026-12-04): 差速量 = base x ratio, 所以航向环增益正比于车速.
  * base 低于参考值不降(低速保持原来的灵敏), 高于参考值按 参考/实际 衰减,
  * 最多降到 CTRL_GAIN_SCALE_MIN. 实测边界: base20 稳, base22 起振, base24 等幅, base26 出线. */
-#define CTRL_GAIN_REF_BASE      (22)        /* 参考 base: <= 它不降增益 */
+#define CTRL_GAIN_REF_BASE      (20)        /* 参考 base: <= 它不降增益.
+                                          * 2026-12-08: 22 -> 20. 判据是乘积 base x deff:
+                                          * 稳定点 20.4x0.00189=0.0386, 24x0.00173=0.0415 越界(实车 24 档振幅 10->26 增长);
+                                          * 参考 20 后 22/24/26 档都回到 0.0378 */
 #define CTRL_GAIN_SCALE_MIN     (0.65f)     /* 增益最多降到 65% */
 #define CTRL_TREND_KP_DEFAULT   (0.0008f)
 #define CTRL_TREND_FF_DEFAULT   (0.0006f)

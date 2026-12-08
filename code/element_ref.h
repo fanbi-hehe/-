@@ -72,6 +72,9 @@
    格式: RSET,ms,new,old,rings,fr,valley,jL,jR,mL,mR,off,open,wfit,bias,bl,br
          R,ms,ph,rings,fr,valley,jL,jR,mL,mR,off,open,wfit,bias,bl,br / RCLR,ms,ph,rings */
 #define EREF_LOG_ENABLE        (1)
+/* [V5.23] 版本指纹：串口/日志里的 RVER 行就是这串，改环岛行为时顺手改它 */
+#define EREF_VERSION_STR       "V5.32"
+
 #define EREF_LOG_DIV           (4U)
 #define EREF_LOCK_CONFIRM_FRAMES 10U                /* [2026-12-03] 入口判据要连续成立这么多帧才真锁定: S 弯顶点只是短暂丢线, 环岛入口能丢好几米 */
 #define EREF_ENTRY_OTHER_LOST_MAX 10                /* [2026-12-03 实车数据] 环岛入口"对侧"带内丢线上限: 环岛是单侧丢线(24/7), 十字是两侧对称丢线(37/43) -> 用它对侧<=10 把十字挡掉 */
@@ -85,7 +88,12 @@
 #define EREF_STEER_CONFIRM   (0)                 /* 2026-12-03 实车: 出环口也会被锁成假入口, CONFIRM/APPROACH 一律不给转向 */
 #define EREF_STEER_APPROACH  (0)
 #define EREF_STEER_ENTRY     (100)                /* 2026-12-03 实车: 140 拐得太紧(在圆心转) -> 降到 100 */
-#define EREF_STEER_INSIDE    (150)                /* 环内目标转向比 0.15 ≈ 半径 0.5 m(按轴距 0.16 m 估) */
+#define EREF_STEER_INSIDE    (0)                  /* [V5.23] 环内不再给偏置：150 是 0.15 转向比，而控制层上限 0.30，
+                                                     等于进环后一直按半个满舵走 -> 实车表现是"拐进去后又一个超级大拐"。
+                                                     2026-12-08 数据: INSIDE 期间 bl/br 只有 0~9 行没量到(两侧边线都看得见)，
+                                                     环内的弯普通循迹(中线 + 前瞻)本来就跟着走，不需要偏置；
+                                                     偏置反而把车压向岛内、外边界被图像边缘饱和 -> 出环角点判据也更难命中。
+                                                     2026-12-08 实车 R 行: INSIDE 全程 bias=150，持续 179~400 帧(3.6~8 s)。 */
 #define EREF_STEER_EXIT1     (100)
 #define EREF_STEER_EXIT2     (50)
 /* 运行时调偏置(串口 / 和 *): 不用重刷就能找值, 掉电恢复上面默认值。 */
@@ -125,11 +133,37 @@
 #define EREF_RING_APPROACH_MAX_FRAMES 220U          /* [V5.19] APPROACH 超时 4.4 s(150->220): 现在要等“掠过近口后近口重开”,
                                                        base 14 慢速时 20:14 右环那次的 132 帧会变成 ~170 帧 */
 #define EREF_RING_ENTRY_MAX_FRAMES    2000U
-#define EREF_RING_INSIDE_MAX_FRAMES   2000U
+#define EREF_RING_INSIDE_MAX_FRAMES   400U            /* [V5.22] 原来是 2000(等于没有兜底)。
+                                                       2026-12-07/08 实车: 出环角点一帧没命中就一直绕岛
+                                                       (左环 INSIDE 1453 帧 / 右环 1394 帧 = 29 s 还在转)。
+                                                       成功窗口 INSIDE 最长 273 帧(5.5 s)，取 400 帧(8 s) 兜底：
+                                                       超了说明已经绕了一圈还没认出出环口，强制走 EXIT1->EXIT2->RECOVERY */
 #define EREF_RING_EXIT1_MAX_FRAMES    45U
+#define EREF_ENTRY_LATCH_FRAMES          60U      /* [V5.25] 谷底触发锁存 60 帧(1.2 s)：
+                                                    谷底和"本侧开口回升"不一定同帧，2026-12-08 左环 13:30:01
+                                                    谷底 97 时 bl=0，等 bl 回到 61 时 valley 已掉到 15 → 永远不拐。 */
+#define EREF_RING_INSIDE_MOUTH_OPEN      50U      /* [V5.30] 回到 base18 下标定好用的门槛 50(白带全开才拐)；
+                                                     25 太早——19:36 数据里左环早拐后车头对墙(19:39:00 窗口 INSIDE 365 帧/RECOVERY 75 帧)。 */
+#define EREF_RING_INSIDE_MOUTH_FRAMES    3U       /* [V5.30] 连续 3 帧(和 base18 标定一致) */
+#define EREF_RING_INSIDE_MOUTH_MIN_FRAMES 40U     /* [V5.32] 回到 13:07 那版(V5.24)的 40 帧闸门 */
+#define EREF_RING_INSIDE_MOUTH_LOW       12U      /* [V5.27] 必须先见过"窄开口"(open<=12)才允许触发，
+                                                     防止入环瞬间那段大白带漏进来误触发 */
+#define EREF_RING_EXIT1_MIN_FRAMES    10U           /* [V5.22] EXIT1(+100) 至少 10 帧(0.2 s)：
+                                                       实车 12 次窗口里 EXIT1 全是 1~2 帧，+100 段只有 20~40 ms，
+                                                       等于没给转向；和 V5.20 的 EXIT2 最小帧数同一个道理 */
 #define EREF_RING_RECOVERY_WAIT       10U           /* 参考 RING_RECOVERY_ACQUIRE_MAX_FRAMES */
+#define EREF_RING_RECOVERY_MIN_FRAMES 15U           /* [V5.28] RECOVERY 至少 15 帧(0.3 s) 才清窗口：
+                                                       右环实测 RECOVERY 只 1 帧就清, 车还在出环口、速度锁刚放开
+                                                       就跳到阶段速度; 保 0.3 s 让出环在锁速下走完 */
 #define EREF_RING_EXIT_COOLDOWN       50U           /* 参考出环冷却 50 帧 */
 #define EREF_RING_EXIT2_MAX_FRAMES    60U           /* [我们加的兜底] EXIT2 参考实现没有超时(已知坑); 60 帧 = 1.2 s */
+#define EREF_RING_EXIT2_MIN_FRAMES_R  55U          /* [V5.26] 右环(方向 2)的 EXIT2 最短 55 帧(1.1 s)：
+                                                       2026-12-08 实车: 右环"完美"那次 EXIT2 是 60 帧(超时) = 1.2 s 的 +50；
+                                                       坏的那次 exit2_row_increased 提前成立, EXIT2 只 16 帧(0.32 s) -> 出环口没拐过去、直直冲出赛道。
+                                                       左环 EXIT2 18 帧就够(实测正常)，所以只对右环放宽。 */
+#define EREF_RING_EXIT2_MIN_FRAMES    15U           /* [V5.20] EXIT2 至少保持 15 帧(0.3 s) 才允许切 RECOVERY：
+                                                       出环转向只有 EXIT1(100)/EXIT2(50) 两段(RECOVERY 的 bias 是 0)。
+                                                       2026-12-07 实车: 右环 EXIT2 只停 1 帧就被清 -> 没拐出去; 左环自然停 13 帧 -> 能出环 */
 
 /* 8 态（与参考一一对应） */
 #define EREF_RING_IDLE      0
@@ -147,6 +181,7 @@ void  element_ref_process(void);                    /* 插在 track_geom_scan() 之
 void  element_ref_ring_force(int8 dir);             /* V5.15 融合: V5.14 判到环岛时点火参考状态机 (+1 右 / -1 左) */                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
 
 uint8 element_ref_ring_active(void);                /* 1 = 圆环已锁定（含全部 8 态） */
+uint8 element_ref_ring_candidate(void);             /* V5.21: 初判预确认或已锁定；十字必须立即让位，不能等 CONFIRM */
 int8  element_ref_ring_dir(void);                   /* -1 = 左环(参考 direction=1) / +1 = 右环(=2) / 0 */
 uint8 element_ref_ring_phase(void);                 /* EREF_RING_xxx */
 uint8 element_ref_cross_active(void);               /* 恒 0：十字不在本文件（走 element.c V5.14），保留接口只为对账 */

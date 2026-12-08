@@ -27,6 +27,8 @@ static uint8 ctrl_auto_lookahead = CTRL_AUTO_LOOKAHEAD_DEFAULT;
 static int8  ctrl_la_band  = -1;              // V5.4.6: 自动前瞻当前档 0=S0(最近) 1=S1 2=S2(最远), -1=未初始化
 static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: 曲率前馈增益(0=关)
 static float ctrl_curv_abs_f      = 0.0f;      // V5.9.3: 滤波后的 |d2| (单帧尖峰被摊平)
+extern uint8 element_ref_ring_candidate (void);   /* [V5.31] 环岛候选(锁上之前 10 帧)也要降速 */
+
 static float ctrl_link_cap_base_f = 1.0e6f;    // V5.9.3: 斜坡后的限速 base (1e6 = 不限)
 
 // V5.9.3: |d2| 一阶滤波. 实测 |d2| 中位 8、p90 20、max 80 —— 直接拿单帧值算限速,
@@ -902,6 +904,33 @@ static void ctrl_link_cap_update (void)
     }
 }
 
+#if CTRL_SCHED_ENABLE
+/* 随速调度: 只压 base, 不碰前瞻. 返回值是这一帧允许的最大 base. */
+static float ctrl_sched_cap (void)
+{
+    float d2;
+    float k;
+
+    if(0 != element_guidance.active)
+    {
+        return (float)CTRL_SCHED_BASE_ELEMENT;
+    }
+    if(0 == track_debug_curv_ok)
+    {
+        return (float)CTRL_SCHED_BASE_STRAIGHT;
+    }
+
+    d2 = ctrl_curv_abs_f;
+    if(d2 <= (float)CTRL_SCHED_D2_LO) { return (float)CTRL_SCHED_BASE_STRAIGHT; }
+    if(d2 >= (float)CTRL_SCHED_D2_HI) { return (float)CTRL_SCHED_BASE_MIN; }
+
+    k = (d2 - (float)CTRL_SCHED_D2_LO) /
+        ((float)CTRL_SCHED_D2_HI - (float)CTRL_SCHED_D2_LO);
+    return (float)CTRL_SCHED_BASE_STRAIGHT -
+           k * ((float)CTRL_SCHED_BASE_STRAIGHT - (float)CTRL_SCHED_BASE_MIN);
+}
+#endif
+
 // 读当前(已斜坡)的限速值; 纯函数, 没有副作用.
 static float ctrl_link_speed_cap_base (void)
 {
@@ -917,6 +946,11 @@ void control_vision_update (void)
     uint8 path_state = track_path_state;
     int16 dev_sample = track_dev;
     int16 trend_sample = track_trend;
+
+    /* 2026-12-08: 贴边保护. |dev| >= CTRL_DEV_USE_MAX 时中线已经贴着图像边界(或 187 坏列),
+     * 再按比例放大只是把 0.19~0.28 的比例甩出去; 按 88 px 算, 幅值封顶. */
+    if(dev_sample >  (int16)CTRL_DEV_USE_MAX) { dev_sample =  (int16)CTRL_DEV_USE_MAX; }
+    if(dev_sample < -(int16)CTRL_DEV_USE_MAX) { dev_sample = -(int16)CTRL_DEV_USE_MAX; }
 
     ctrl_ratio_raw_milli = 0;
     if(0 == ctrl_last_vision_ms) { dt_ms = 20U; }
@@ -1065,6 +1099,32 @@ void control_vision_update (void)
     ctrl_element_active_last = element_guidance.active;
     ctrl_element_hold_last   = element_guidance.hold_valid;
 
+    /* [V5.31] 环岛段速度恒为 18（环岛候选期就开始降，直到环岛窗口结束）。
+       环岛所有判据 / 出环转向帧数 / 补线偏移都是在 base=18 下标定的；
+       跟着用户的阶段速度走会出现: base24 时入环 16.8(+33%)、环内 18(+18%) -> 出环拐多拐少、
+       左右环时好时坏(19:19 右环 EXIT2 打满、左环 15 帧不拐; 19:52 左环假锁定后跳过整段)。
+       现在: 环岛候选/环岛 active 一律 18，LOST 时 10.8，与用户 base 无关。 */
+    if(((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type))
+       || (0U != element_ref_ring_candidate()))
+    {
+        /* [V5.31] 环岛段速度**恒为 18**：不看用户 base、不乘相位缩放(70/85/95)、候选期就开始降。 */
+        float ring_ref = (float)CTRL_SCHED_BASE_RING_REF;
+
+        if(ctrl_base_f > 0.0f)
+        {
+            /* [V5.32] 和 13:07 那版一致：base18 × 相位缩放 = 入环 12.6 / 环内 15.3 / RECOVERY 17.1 */
+            if(TRACK_PATH_LOST == path_state)
+            {
+                ctrl_base_f = ring_ref * CTRL_ELEMENT_LOST_SCALE;
+            }
+            else
+            {
+                ctrl_base_f = ring_ref * ((float)element_guidance.base_scale / 100.0f);
+            }
+            ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
+        }
+    }
+
     if(ctrl_speed_planner_enabled && (ctrl_base_f > 0.0f))
     {
         float curve_limit = ctrl_link_speed_cap_base();
@@ -1074,6 +1134,22 @@ void control_vision_update (void)
             ctrl_plan_limit_reason = CTRL_LIMIT_CURVE;
         }
     }
+
+
+#if CTRL_SCHED_ENABLE
+    /* 2026-12-08 随速调度: 直道 24 / 元素 18 / 弯道 24->16. 放在 planner 之后,
+     * 所以元素段不会被曲率限速再往下压; 两边取 min, 不会互相乘. */
+    if(ctrl_base_f > 0.0f)
+    {
+        float sched = ctrl_sched_cap();
+        if(ctrl_base_f > sched)
+        {
+            ctrl_base_f = sched;
+            if(0 != element_guidance.active) { ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT; }
+            else                              { ctrl_plan_limit_reason = CTRL_LIMIT_CURVE; }
+        }
+    }
+#endif
 
     ctrl_auto_lookahead_update(now);
     ctrl_last_path_state = path_state;

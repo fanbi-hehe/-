@@ -23,6 +23,13 @@
                               5 EXIT1 6 EXIT2 7 RECOVERY   0 IDLE
   bl/br: 行 20..80 里本侧边线"非实测"的行数（越大 = 本侧看不到边界）
 
+【坑】RSET 行里的 fr 是"切到新相位**之前**那个相位的帧数"，也就是**上一相位**的时长，
+      不是新相位的帧数。本工具以前把 fr 直接跟在新相位后面打印，读起来会整体错位一位
+      （例：17:28:00 右环真实是 CONFIRM 1 / APPROACH 159 / ENTRY 36 / INSIDE 179 /
+      EXIT1 2 / EXIT2 23，旧打印看起来像 ENTRY 159、EXIT2 2）。
+      现在 timeline() 用下一行 RSET 的 fr 反推每个相位自己的时长，最后一个相位用
+      RCLR 的 ms 或最后一条 R 行的 fr 估算（±4 帧，R 每 4 帧才打一行）。
+
 用法
 ----
     python tools/ring_log_report.py ../../logs/serial_20261204_212138.log
@@ -50,7 +57,18 @@ LINE_RE = re.compile(r"^\[(\d\d:\d\d:\d\d\.\d\d\d)\]\s*([A-Z]+),(.*)$")
 
 
 def nums(payload):
-    return [int(x) for x in payload.split(",") if x.strip() != ""]
+    """逗号分隔的数字串 -> int 列表。中继文本通道偶尔会把两行接在一起（如 '6T,...'），
+    遇到脏字段返回 None，让调用方把整行丢掉，别让一条坏行废掉整份日志。"""
+    out = []
+    for x in payload.split(","):
+        x = x.strip()
+        if x == "":
+            continue
+        try:
+            out.append(int(x))
+        except ValueError:
+            return None
+    return out
 
 
 def parse(path):
@@ -72,6 +90,9 @@ def parse(path):
             continue
         wall, tag, payload = m.group(1), m.group(2), m.group(3)
         v = nums(payload)
+        if v is None:
+            misc.append((wall, payload[:40]))      # 脏行/拼行，丢弃
+            continue
         if tag == "T" and len(v) >= 2:
             beats.append((v[0], v[1]))
             continue
@@ -91,12 +112,17 @@ def parse(path):
                 if cur is not None:                     # 上一个没清算掉的情况
                     windows.append(cur)
                 cur = {"start_wall": wall, "start_ms": ms, "rings": rings,
-                       "phases": [], "rows": [], "cleared": False,
+                       "phases": [], "rows": [], "rx": [], "cleared": False,
                        "clear_wall": None, "clear_ms": None, "clear_ph": None}
             if cur is None:
                 continue
             # RSET: ...,off,open,wfit,bias,bl,br  => bias 是 v[13]
             cur["phases"].append((wall, ms, new, old, fr, home, v[13]))
+            continue
+        if tag == "RX" and len(v) >= 6:
+            # RX,ms,<5|6>,corner1_row,corner1_col,corner2_row,corner2_col
+            if cur is not None:
+                cur["rx"].append((wall, v[0], v[1], v[2], v[3], v[4], v[5]))
             continue
         if tag == "R" and len(v) >= 15:
             if cur is None:
@@ -161,6 +187,11 @@ def analyse(w):
             if dip_n == 0:
                 dip_lo = None
 
+    # 固件在 CONFIRM->APPROACH 切换时把 s_ring_home_lost_peak 清 0，
+    # 所以 ENTRY 判据里比的"峰值"只统计 APPROACH 期间的采样，这里对齐口径。
+    approach_vals = [r[4] for r in w["rows"] if r[2] == 2]
+    approach_vals += [p[5] for p in w["phases"] if p[2] == 2]
+
     if dip_lo is not None:
         peak = max(vals[:dip_lo + 1]) if dip_lo >= 0 else max(vals)
         dip_min = min(vals[dip_lo:dip_hi + 1])
@@ -171,6 +202,9 @@ def analyse(w):
         dip_min = peak
         reopen = peak
         dip_wall = None
+
+    if approach_vals:
+        peak = max(approach_vals)          # 和固件 s_ring_home_lost_peak 同口径
 
     bias_vals = [r[5] for r in w["rows"]] + [p[6] for p in w["phases"]]
     bias_max = max((abs(b) for b in bias_vals), default=0)
@@ -197,11 +231,31 @@ def analyse(w):
     }
 
 
+def phase_dur(w, i):
+    """相位 i 真正持续几帧。
+
+    RSET 的 fr 字段 = 旧相位帧数，所以相位 i 的时长 = 下一行 RSET 的 fr。
+    最后一个相位没有下一行：用 RCLR 的 ms 反推，退而求其次用最后一条同相位 R 行的 fr+1。
+    """
+    ph = w["phases"]
+    if i + 1 < len(ph):
+        return ph[i + 1][4]
+    new, ms = ph[i][2], ph[i][1]
+    if w["cleared"] and w["clear_ms"] is not None and w["clear_ms"] >= ms:
+        return int(round((w["clear_ms"] - ms) / 20.0))
+    last = 0
+    for r in w["rows"]:
+        if r[2] == new and r[3] > last:
+            last = r[3]
+    return last + 1 if last else None
+
+
 def timeline(w):
     out = []
     for i, (wall, ms, new, old, fr, home, bias) in enumerate(w["phases"]):
+        dur = phase_dur(w, i)
         out.append("%s@%s(%s帧,bl/br=%d)" % (PHASE.get(new, new), wall[3:],
-                                             fr, home))
+                                             "?" if dur is None else dur, home))
     if w["cleared"]:
         out.append("RCLR@%s(在相位 %s 被清)" % (w["clear_wall"][3:],
                                                 PHASE.get(w["clear_ph"], w["clear_ph"])))
@@ -222,7 +276,7 @@ def verdict(w, a):
         lines.append("bias 峰值 |%d|" % a["bias_max"])
     side = "bl" if a["rings"] == 1 else "br"
     if a["near_mouth"]:
-        seg = "%s 峰值 %d -> 低点 %d @%s（低点区 %d 个采样）" % (
+        seg = "%s 峰值(APPROACH内) %d -> 低点 %d @%s（低点区 %d 个采样）" % (
             side, a["peak"], a["dip_min"], (a["dip_wall"] or "")[3:], a["dip_n"])
     else:
         seg = "%s 峰值 %d，从没降到 %d 以下（=没经过近处出环口）" % (
@@ -278,8 +332,19 @@ def main():
                 i, aw["dir"], aw["rings"], w["start_wall"],
                 aw["dur"], aw["frames"]))
             print("     相位: %s" % timeline(w))
+            chain = []
+            for i in range(len(w["phases"])):
+                d = phase_dur(w, i)
+                chain.append("%s %s" % (PHASE.get(w["phases"][i][2], "?"),
+                                        "?" if d is None else d))
+            print("     时长: %s" % " / ".join(chain))
             for line in verdict(w, aw):
                 print("     - %s" % line)
+            if a.detail and w["rx"]:
+                print("       出环角点 RX:  时刻      相位    corner1(行,列)  corner2(行,列)")
+                for wall, rms, st, c1r, c1c, c2r, c2c in w["rx"]:
+                    print("            %s  %-7s (%3d,%3d)  (%3d,%3d)" % (
+                        wall[3:], PHASE.get(st, st), c1r, c1c, c2r, c2c))
             if a.detail:
                 print("       R 表: ms      ph       fr  bl/br bias valley open wfit")
                 for wall, ms, ph, fr, home, bias, valley, op, wf in w["rows"]:

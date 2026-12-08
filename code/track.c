@@ -6,6 +6,8 @@
 
 #include "code/track.h"
 #include "code/element_ref.h"                 // V5.15: 参考实现环岛移植
+#include "code/element.h"                      /* 2026-12-08: 为了让 ELEMENT_ENABLE 在 track.c 里可见.
+                                              * 不加这句 #if ELEMENT_ENABLE 会被当成 0, 环岛层被永久关掉. */
 #include <string.h>
 
 //====================================================处理结果========================================================
@@ -2857,7 +2859,13 @@ void track_process (void)
     //   改 mid_fixed，否则补出来的中线不影响转向（旧版环岛“判对了也不拐”的根因）
     if(0 != track_running)
     {
+#if ELEMENT_ENABLE
+        /* 2026-12-08: 跟着 ELEMENT_ENABLE 一起关. 环岛候选/锁定状态机在 V5.21 之后
+         * 已经能被 control.c(V5.31 环岛测速) 和 track.c(环岛中线接管) 直接消费,
+         * 所以光关 element_update() 关不掉环岛层; 这里关掉 process 才是整层静默.
+         * ELEMENT_ENABLE=1 时行为与之前完全一致(零改动). */
         element_ref_process();
+#endif
     }
     track_ring_process();                       // V5.4.5: 环岛拐点+状态机+拉线(只改 mid_fixed)
     track_limit_slew();

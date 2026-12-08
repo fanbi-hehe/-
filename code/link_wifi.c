@@ -567,9 +567,9 @@ void link_wifi_cpu1_task (void)
         link_osc[7]  = (float)control_get_speed_l_x10();        /* 实测左轮 x10 */
         link_osc[8]  = (float)control_get_speed_r_x10();        /* 实测右轮 x10; (r-l) 就是航向角速度 */
         link_osc[9]  = (float)control_get_target_l_x10();       /* 目标左轮 x10 */
-        link_osc[10] = (float)control_get_target_r_x10();       /* 目标右轮 x10 */
-        link_osc[11] = (float)control_get_duty_l();             /* 左占空比 */
-        link_osc[12] = (float)control_get_duty_r();             /* 右占空比 */
+        link_osc[10] = (float)track_debug_curv_d2;             /* 本帧曲率 d2(带符号): 调度就是按 |d2| 压速度 */
+        link_osc[11] = (float)track_debug_la_src;             /* 前瞻行中线来源: 1=双边实测 2=单边估计 3=外推 0=无效 */
+        link_osc[12] = (float)track_debug_w_fit;              /* 宽度模型合格率%: 0 = 本帧宽度模型没成立(几何不可信) */
         link_osc[13] = (float)control_get_frame_dt_ms();        /* 帧间隔 ms */
         link_osc[14] = (float)track_path_state;                 /* 0 LOST 1 NORMAL 2 HOLD 3 RECOVERY 4 WFOL */
         link_osc[15] = (float)track_open_rows;                  /* band 开口行数: >0 标注非直道 */
