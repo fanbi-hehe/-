@@ -74,6 +74,17 @@
  *     pos += rate*dt;  err = dev - pos;  pos += A*err;  rate += B*err/dt
  * A=0.55 / B=0.16 (临界阻尼附近). 噪声折算到速率约 10 px/s, 乘 Kd*T 是 5 个千分,
  * 相对直道 |turn|=28 是 18%, 且在 slew 限幅(0.07/20ms)内, 不会打轮。 */
+/* ---- 2026-12-08: 单边估计帧降权 ------------------------------------------
+ * la_src != 1 (前瞻行中线靠单边补线/无效) 时, dev 里混着"补线误差", 不是纯横向偏差.
+ * 实测: la_src=1 的 |dev| 中位 6 px / |turn| 30; la_src=2 是 36 px / 77, 而且其中
+ * 56% 的帧连宽度模型都没成立(w_fit=0), 那批 |dev| 中位 41 px、|turn| 94.
+ * 所以这时只把由 dev 派生的两项 (P 与 D) 乘这个系数, trend 不乘 (它来自拟合, 用真实行).
+ * `(` / `)` 每次 -/+ 0.05; 1.00 = 原行为. */
+#define CTRL_LA2_GAIN_DEFAULT   (0.70f)
+#define CTRL_LA2_GAIN_MIN       (0.30f)
+#define CTRL_LA2_GAIN_MAX       (1.00f)
+#define CTRL_LA2_GAIN_STEP      (0.05f)
+
 #define CTRL_DEV_RATE_ENABLE    (1)
 #define CTRL_DEV_RATE_T         (0.25f)
 #define CTRL_DEV_RATE_T_MIN     (0.00f)
@@ -235,6 +246,8 @@ void  control_adjust_dev_rate_t(int16 dir);   /* `{` / `}` */
 int16 control_get_dev_rate_t_x1000(void);
 int16 control_get_dev_rate(void);             /* px/s, 跟踪器输出(示波器 ch9) */
 int16 control_get_dev_rate_term_milli(void);  /* 速率项折算成的 ratio 千分 */
+void  control_adjust_la2_gain(int16 dir);     /* ( / ) */
+int16 control_get_la2_gain_x100(void);
 
 void  control_cycle_speed_filter(void);
 uint8 control_get_speed_filter(void);

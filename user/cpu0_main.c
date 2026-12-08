@@ -493,6 +493,12 @@ int core0_main(void)
                        (unsigned)track_fit_rms, (int)track_fit_dev,
                        (int)track_fit_trend, (int)track_fit_curv);
             }
+            else if((ch == '(') || (ch == ')'))       // 2026-12-08: 单边帧降权系数
+            {
+                control_adjust_la2_gain((int16)((')' == ch) ? +1 : -1));
+                printf("la2_gain=%d/100 (la_src!=1 时 P/D 乘这个数)\r\n",
+                       (int)control_get_la2_gain_x100());
+            }
             else if(ch == ',')
             {
                 track_ring_adjust_row_shift(-1);

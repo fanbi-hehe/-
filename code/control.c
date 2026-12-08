@@ -183,7 +183,8 @@ static uint8  ctrl_dev_trk_vld   = 0;                     // 0 = ¸ú×ÙÆ÷»¹Ã»³Ôµ½µ
 static uint8  ctrl_dev_trk_src   = 0;                     // ÉÏÒ»Ö¡µÄÖĞÏßÀ´Ô´(la_src), »»Ô´¾ÍÖØĞÂ¶ÔÆë
 static float  ctrl_dev_rate_term = 0.0f;                  // ËÙÂÊÏî(ÒÑµÍÍ¨), ratio µ¥Î»
 static int16  ctrl_dev_rate_out  = 0;
-static int16  ctrl_dev_rate_milli = 0;                    // ËÙÂÊÏîÕÛËã³É ratio Ç§·Ö(µ÷ÊÔ)
+static int16  ctrl_dev_rate_milli = 0;
+static float  ctrl_la2_gain = CTRL_LA2_GAIN_DEFAULT;      // 2026-12-08: µ¥±ß¹À¼ÆÖ¡µÄ P/D ½µÈ¨                    // ËÙÂÊÏîÕÛËã³É ratio Ç§·Ö(µ÷ÊÔ)
 
 static float ctrl_absf (float v)
 {
@@ -774,6 +775,7 @@ void control_vision_update (void)
     float target_ratio;
     float filter_alpha;
     float dev_rate_term;
+    float dev_gain;
     uint32 now = system_tick_ms;
     uint32 dt_ms;
     uint8 path_state = track_path_state;
@@ -849,7 +851,10 @@ void control_vision_update (void)
             /* 2026-12-08: + dev_rate_term = Kd*T*d(dev)/dt ¡ª¡ª ²¹µôÕâ¸ù»·ÉÏÎ¨Ò»µÄ×èÄá.
              * ·ûºÅÓë Kd Í¬Ïò: P ÊÇ¸º·´À¡(dev Õı -> ÍùÕı´ò), ËÙÂÊÏîÔÚ dev ¼ÌĞø±ä´óÊ±¶à´òÒ»µã,
              * Ïàµ±ÓÚÌáÇ°ÊÕÊÖ, ÕâÊÇ³¬Ç°, ²»ÊÇÕı·´À¡. */
-            target_ratio = (ctrl_dev_kp * ctrl_dev_f + dev_rate_term +
+            /* 2026-12-08: la_src != 1 (µ¥±ß²¹Ïß/ÎŞĞ§) Ê±, dev Àï»ì×Å²¹ÏßÎó²î,
+             * P Óë D Á½ÏîÒ»Æğ½µÈ¨; trend À´×ÔÄâºÏ(ÓÃÕæÊµĞĞ), ²»½µ. */
+            dev_gain = (1U == (uint8)track_debug_la_src) ? 1.0f : ctrl_la2_gain;
+            target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
                             ctrl_trend_kp * ctrl_trend_f +
                             ctrl_trend_ff * (float)track_trend +
                             ctrl_curv_ff_term()) * ctrl_steer_sign;
@@ -1220,6 +1225,13 @@ void control_adjust_dev_rate_t (int16 dir)
 int16 control_get_dev_rate_t_x1000 (void) { return ctrl_round_i16(ctrl_dev_rate_t * 1000.0f); }
 int16 control_get_dev_rate (void) { return ctrl_dev_rate_out; }
 int16 control_get_dev_rate_term_milli (void) { return ctrl_dev_rate_milli; }
+
+void control_adjust_la2_gain (int16 dir)
+{
+    ctrl_la2_gain = ctrl_clampf(ctrl_la2_gain + (float)dir * CTRL_LA2_GAIN_STEP,
+                                CTRL_LA2_GAIN_MIN, CTRL_LA2_GAIN_MAX);
+}
+int16 control_get_la2_gain_x100 (void) { return ctrl_round_i16(ctrl_la2_gain * 100.0f); }
 uint8 control_get_limit_reason (void) { return ctrl_limit_reason; }
 uint32 control_get_frame_dt_ms (void) { return ctrl_frame_dt_ms; }
 
