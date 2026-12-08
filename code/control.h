@@ -42,6 +42,11 @@
                                             * 24 时环岛锁点/入口判据会漂"; 现在 ELEMENT_ENABLE=0,
                                             * 环岛层整层不跑, 这个顾虑不成立; 重开时环岛段由
                                             * CTRL_SCHED_BASE_RING_REF(18) 兜住. */
+#define CTRL_SCHED_DEV_GUARD_EN     (0)    /* 2026-12-08 21:50: 默认关.
+                                            * 它(和 STRAIGHT=28 一起)是 21:42 "使劲打摆"的来源:
+                                            * base 被劈成 16/20/28 三档逐帧跳. 回到 21:21 那套
+                                            * (实测最好: |dev| 中位 12, mean|ddev| 1.04) 时它不存在.
+                                            * 想再试就把这个改 1, 并且必须先确认 base 已经是 24. */
 #define CTRL_SCHED_DEV_GUARD        (20)   /* 2026-12-08: dev 兜底起点(连续映射, 不是阈值开关).
                                             * |dev| 20 -> 35 之间, base 从 STRAIGHT 线性压到 BASE_DEV.
                                             * 依据: base>=27 的帧里有 299 帧 |dev|>=30(最大 67),
@@ -51,12 +56,15 @@
 #define CTRL_SCHED_BASE_ELEMENT     (18)
 #define CTRL_SCHED_BASE_RING_REF    (18)   /* [V5.32] 环岛段速度 = 18 × 相位缩放(入环 12.6/环内 15.3/RECOVERY 17.1)
                                            * = 13:07 那版(base18)的实际速度；候选期就开始锁，不跟用户阶段速度。 */
-#define CTRL_SCHED_DROP_STEP        (4.0f) /* 每 20 ms 允许往下掉几档.
+#define CTRL_SCHED_DROP_STEP        (2.0f) /* 每 20 ms 允许往下掉几档.
                                             * 原来 clamp 是瞬间跳(一帧能掉 6 档), 而回升是 2/帧 ->
                                             * 速度是"瞬间掉 + 慢慢回"的锯齿, 差速跟着跳, 就是打摆. */
-#define CTRL_SCHED_BASE_MIN         (16)
-#define CTRL_SCHED_D2_LO            (5)
-#define CTRL_SCHED_D2_HI            (14)
+#define CTRL_SCHED_BASE_MIN         (19)   /* 2026-12-08 21:55: 16 -> 19. 实测 base<=17 占 20% 的
+                                            * 跑车时间, 那部分 |dev| 均值 23.2 —— S 弯被压到 16,
+                                            * 一进一出就是掉 6~10 档再涨回来, 手感就是"磕绊". */
+#define CTRL_SCHED_D2_LO            (9)    /* 2026-12-08 21:55: 5 -> 9. |d2| 6~10 分层对应的
+                                            * |turn| 只有 28~44, 那是缓弯, 不该开始掉速度. */
+#define CTRL_SCHED_D2_HI            (22)   /* 14 -> 22: 只有 |d2| >= 22 才压到封底 */
 
 // 20 ms incremental PI. Floating conversion keeps the same units and formula.
 #define CTRL_SPEED_KP           (9.0f)

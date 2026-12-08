@@ -776,6 +776,7 @@ static float ctrl_sched_cap (void)
      * 2026-12-08 21:42 那趟用的是"|dev|>=30 就压到 20"的硬阈值, 车在阈值附近来回穿,
      * base 28<->20 一帧一跳 —— 这就是"使劲打摆". 改成 |dev| 20~35 之间线性从
      * STRAIGHT 压到 BASE_DEV, dev 平滑变化则速度也平滑变化. */
+    if(0 != CTRL_SCHED_DEV_GUARD_EN)
     {
         int16 ad = (int16)((dev >= 0) ? dev : -dev);
         float f;
