@@ -86,7 +86,7 @@ def build(tmp):
            os.path.join(proj, "code", "element_ref.c"),
            os.path.join(proj, "code", "element.c"),
            os.path.join(proj, "csim_harness.c"), "-o", exe]
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         print(r.stdout + r.stderr, file=sys.stderr)
         raise SystemExit("gcc 编译失败")
@@ -116,7 +116,7 @@ def main():
             open(lst, "w", encoding="gbk").write("\n".join(os.path.abspath(f) for f in files))
             out = a.csv if (a.csv and pattern == a.frames[-1]) else os.path.join(tmp, "out.csv")
             r = subprocess.run([exe, "@" + lst, out], capture_output=True, text=True,
-                               errors="replace")
+                               encoding="utf-8", errors="replace")
             if r.returncode != 0:
                 print(r.stdout + r.stderr, file=sys.stderr)
                 raise SystemExit("csim 运行失败")

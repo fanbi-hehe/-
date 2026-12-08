@@ -70,6 +70,9 @@
 
 // V5.4.2: Ê±¼äÎ¬·À»¤. V5.4.1 ¼°ÒÔÇ°Ö»ÓĞĞĞ¼äÆ½»¬, Ã»ÓĞÖ¡¼äÆ½»¬, ÊÓ¾õµ¥Ö¡Ìø±ä»áÖ±½Ó½ø¿ØÖÆÆ÷.
 #define TRACK_DEV_STEP_MAX             (6)       // dev Ã¿Ö¡×î´ó±ä»¯(px).
+#define TRACK_DEV_STEP_MAX_RING        (12)      /* [V5.33] »·µº´°¿ÚÄÚ»Øµ½ 13:07 ÄÇ°æµÄ 12:
+                                                   * Èë»·/³ö»·Ê±ÖĞÏßÒ»²½Ìø 40+ px, 6 »á°Ñ»ù´¡»·µÄÏìÓ¦ÍÏºó ~7 Ö¡,
+                                                   * ¶ø»·µºµÄÆ«ÖÃ/Ö¡Êı¾ÍÊÇ°´ 12 ±ê¶¨µÄ. »·µºÍâÈÔÊÇ 6. */
                                                   // 2026-12-08: 12 -> 6. ÎïÀíÉÏÏŞ: ratio µ½ 0.30 Ê±
                                                   // yaw ¡Ö 0.96 rad/s, ¡Á Ç°Õ° 395 mm = 380 mm/s ¡Ö 274 px/s
                                                   // ¡Ö 6 px/Ö¡; 12 µÈÓÚ·Å¹ıÁËÊÓ¾õµÄ¼ÙÌø±ä(Êµ²âµ¥Ö¡ 18 px)
@@ -404,6 +407,19 @@ typedef enum
  * dev=+4 / trend=-5, ÅĞ³É"¾ÓÖĞÖ±µÀ", ¶øÕ­¿ÚÖĞĞÄÆäÊµÆ«×ó 13 px.
  * ¸Ä³É trend = mid(la-30) - mid(la) (690 mm Óë 395 mm µÄ²î), ·ûºÅÔ¼¶¨²»±ä
  * (¶¼ÊÇ"Ô¶µÄ¼õ½üµÄ"), Kt/Kff ²»ÓÃ¶¯. ²É²»µ½Ê±ÍË»ØÔ­¶¨Òå, ÔÙ²»ĞĞÓÃÄâºÏÖµ. */
+/* ---- 2026-12-08: È«°×Ö±ĞĞ(Ê®×Ö / ´óÆ¬°×) -------------------------------
+ * °×ÇøÀïÖĞÏßÃ»ÓĞÒâÒå. ÓëÆäÈÃËü°´µ¥±ß²¹ÏßÈ¥"²¹"³öÒ»Ìõ¿ÉÄÜÊÇÍäµÄÏß, ²»ÈçÖ±½Ó×ßÖ±Ïß:
+ *   Ìõ¼ş  °×ĞĞ >= ROWS, Î´¹ıÆØ, ÇÒÊµ²âĞĞ < MIN_ROWS (ÓĞÒ»°ÑÊµ²âĞĞ¾ÍËµÃ÷Â·Ãæ»ØÀ´ÁË)
+ *   ¶¯×÷  dev/norm/trend ¹éÁã, ×´Ì¬±£³Ö NORMAL, ËÙ¶È²»¶¯
+ *   ·À´ô  Á¬Ğø³¬¹ı MAX_MS ¾Í·ÅÆú, ½»»ØÔ­À´µÄ LOST / Í£³µÂß¼­
+ * dev µÄÖ¡¼äÏŞ·ù(6 px/Ö¡)ÕÕ³£ÉúĞ§, ËùÒÔ½ø°×ÇøµÄ¹ı¶ÉÊÇÆ½»¬µÄ. */
+#define TRACK_WHITE_STRAIGHT_EN         (1)
+#define TRACK_WHITE_STRAIGHT_ROWS       (12U)
+#define TRACK_WHITE_STRAIGHT_MIN_ROWS   (8U)    /* °×ĞĞÏÂÏŞ: µÍÓÚ´ËËµÃ÷ÊÇ"ºÚµÄ¿´²»¼û", ¸Ã×ß LOST */
+#define TRACK_WHITE_STRAIGHT_CONFIRM_MS (40U)   /* Á¬ĞøÈ·ÈÏ: µ¥Ö¡·´¹â²»ÉúĞ§ */
+#define TRACK_WHITE_STRAIGHT_MAX_MS     (1500U)
+extern uint8 track_white_straight;                      // 1 = ±¾Ö¡°´È«°×Ö±ĞĞ´¦Àí
+
 #define TRACK_TREND_AHEAD       (1)
 #define TRACK_TREND_AHEAD_SPAN  (30)    // ÍùÇ°¿´¼¸ĞĞ(ĞĞºÅ¼õ)
 #define TRACK_TREND_AHEAD_MAX   (60)    // |la-30 Óë la µÄÖĞÏß²î| ³¬¹ı´ËÖµ²»¿ÉĞÅ(µ¥±ß/³ö»­)
@@ -451,6 +467,8 @@ extern uint8  track_mid_uniform[TRACK_UNIFORM_NUM];     // ¾ùÔÈ»¯ºóµÄÖĞÏß£¨µ×->¶
 extern int16  track_dev;                                // Ç°Õ°ĞĞÆ«²î(px), ¸º=ÈüµÀÆ«×ó, Õı=Æ«ÓÒ
 extern int16  track_dev_norm;                           // Æ«²î / °ë¿í * 100 (%)
 extern int16  track_trend;                              // Ô¶´¦Ïà¶Ô½ü´¦µÄºáÏò±ä»¯(px), ÓÃÀ´¿´ÍäµÄ¼±»º
+extern int16  track_trend_lag;                          // [V5.33] ÀÏ¶¨Òå trend = mid(la)-mid(la+30),
+                                                        //   Ö»¸ø»·µº´°¿ÚµÄ 13:07 ×ªÏòÂÉÓÃ; »ù´¡»·ÓÃÉÏÃæÄÇ¸ö(¿´Ç°·½)                              // Ô¶´¦Ïà¶Ô½ü´¦µÄºáÏò±ä»¯(px), ÓÃÀ´¿´ÍäµÄ¼±»º
 extern uint8  track_lost_flag;                          // 1 = ¶ªÏß
 extern uint8  track_narrow_flag;                        // 1 = Õ­µÀ / Ìù±ßÕÏ°­
 extern uint8  track_overexposed;

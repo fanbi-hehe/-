@@ -72,7 +72,7 @@ int main(int argc, char **argv)
         track_cross_set_enable(getenv("CSIM_CROSS") ? 1U : 0U);
         {
         FILE *of = (argc > 2) ? fopen(argv[2], "w") : stdout;
-        fprintf(of, "frame,thr,open_rows,w_fit,dev,path,la_src,ring_act,ring_dir,ring_ph,jL,jR,missL,missR,off,el_act,el_ty,el_base,el_hold,bl,br,valley,corner,frames,rings,lfail,rfail,l40,r40,m40,l59,r59,m59,l70,r70,m70,edges\n");
+        fprintf(of, "frame,thr,open_rows,w_fit,dev,trend,trend_lag,path,la_src,ring_act,ring_dir,ring_ph,jL,jR,missL,missR,off,el_act,el_ty,el_base,el_hold,bl,br,valley,corner,frames,rings,lfail,rfail,l40,r40,m40,l59,r59,m59,l70,r70,m70,edges\n");
         for (i = 0; i < n; i ++)
         {
             if (read_pgm(lines[i], &mt9v03x_image[0][0]) != 0) continue;
@@ -85,9 +85,10 @@ int main(int argc, char **argv)
                   if (track_right_src[yy] != TRACK_EDGE_MEASURED) br ++;
               }
               bll = bl; brr = br; }
-            fprintf(of, "%s,%u,%u,%u,%d,%u,%u,%u,%d,%u,%u,%u,%d,%d,%d,%u,%u,%u,%u,%d,%d,%d,%d,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+            fprintf(of, "%s,%u,%u,%u,%d,%d,%d,%u,%u,%u,%d,%u,%u,%u,%d,%d,%d,%u,%u,%u,%u,%d,%d,%d,%d,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
                    lines[i], track_threshold, track_open_rows, track_debug_w_fit,
-                   (int)track_dev, (unsigned)track_path_state, (unsigned)track_debug_la_src,
+                   (int)track_dev, (int)track_trend, (int)track_trend_lag,
+                   (unsigned)track_path_state, (unsigned)track_debug_la_src,
                    (unsigned)element_ref_ring_active(), (int)element_ref_ring_dir(),
                    (unsigned)element_ref_ring_phase(),
                    (unsigned)element_ref_left_jumps(), (unsigned)element_ref_right_jumps(),

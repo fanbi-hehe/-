@@ -33,6 +33,7 @@ uint8 track_mid_uniform[TRACK_UNIFORM_NUM];
 int16 track_dev                = 0;
 int16 track_dev_norm           = 0;
 int16 track_trend              = 0;
+int16 track_trend_lag          = 0;             // [V5.33] 老定义 trend(后方两点差), 环岛窗口专用
 static uint32 track_lost_since_ms = 0;          // 2026-12-08: LOST 起点(宽限用)
 int16  track_fit_dev   = 0;
 int16  track_fit_trend = 0;
@@ -40,6 +41,8 @@ int16  track_fit_curv  = 0;
 uint8  track_fit_rows  = 0;
 uint8  track_fit_rms   = 0;
 uint8  track_fit_ok    = 0;
+uint8  track_white_straight = 0;
+static uint32 track_white_since_ms = 0;
 int16  track_fit_curv_near = 0;
 int16  track_fit_curv_far  = 0;
 uint8  track_fit_s         = 0;
@@ -1722,6 +1725,7 @@ static void track_deviation (void)
     int16 dev = track_last_good_dev;
     int16 norm = track_last_good_norm;
     int16 trend = track_last_good_trend;
+    int16 trend_lag = track_last_good_trend;    // [V5.33] 老定义 trend, 不受"看前方"改写
     uint8 trend_ahead = 0;
     uint8 observation_valid = 0;
     uint8 edge_follow_valid = 0;
@@ -1754,6 +1758,7 @@ static void track_deviation (void)
         track_debug_la_src = la_src;
         dev = far_mid - (TRACK_W / 2);
         trend = far_mid - near_mid;
+        trend_lag = trend;                          // [V5.33] 老定义: 后面那个点减前面
 #if TRACK_TREND_AHEAD
         /* 2026-12-08: 往前看. trend = mid(la-SPAN) - mid(la), 与老定义同号(远的减近的).
          * 这样窄口/弯在 500~690 mm 处就能进 trend, 而不是等它到 395 mm. */
@@ -1822,6 +1827,8 @@ static void track_deviation (void)
             {
                 track_wfol_trend_hold = trend;
             }
+
+            trend_lag = trend;                          // [V5.33]
 
             // trend = far_mid - near_mid. Scale it by the actual row distance of the edge cluster.
             offset = (int32)trend * (la - edge_y) / (la - near);
@@ -1940,9 +1947,56 @@ static void track_deviation (void)
                 dev = track_last_good_dev;
                 norm = track_last_good_norm;
                 trend = track_last_good_trend;
+                trend_lag = trend;                      // [V5.33]
             }
         }
     }
+
+    /* 2026-12-08: 全白直行. 放在状态机之后做最后覆盖: 白区里 dev/trend 归零,
+     * 状态保持 NORMAL(速度照走), 一旦有实测行回来立刻退出. 超过 MAX_MS 放弃. */
+#if (TRACK_WHITE_STRAIGHT_EN > 0)
+    {
+        uint8 ws = 0;
+
+        /* 判据要按十字的真实样子: 近处那几行还是正常赛道, 真正全白的是**前瞻带**.
+         *   control_valid == 0  前瞻带里没有实测中线
+         *   whiteout_rows  >= 8 整片白(把"跑飞了/全黑"排除: 那时白行是 0, 该走 LOST)
+         * 再加 40 ms 连续确认, 单帧反光不生效. */
+        if(((0 == track_control_valid) ||
+            (track_whiteout_rows >= (uint8)TRACK_WHITE_STRAIGHT_ROWS)) &&
+           (track_whiteout_rows >= (uint8)TRACK_WHITE_STRAIGHT_MIN_ROWS) &&
+           (0 == track_overexposed) &&
+           (0 != track_has_valid_path))
+        {
+            uint32 held;
+
+            if(0 == track_white_since_ms) { track_white_since_ms = now; }
+            held = now - track_white_since_ms;
+            if((held >= (uint32)TRACK_WHITE_STRAIGHT_CONFIRM_MS) &&
+               (held <  (uint32)TRACK_WHITE_STRAIGHT_MAX_MS)) { ws = 1; }
+        }
+        else
+        {
+            track_white_since_ms = 0;
+        }
+
+        if(0 != ws)
+        {
+            dev = 0;
+            norm = 0;
+            trend = 0;
+            track_white_straight = 1;
+            track_path_state = TRACK_PATH_NORMAL;
+            track_path_confidence = 70;
+            track_lost_flag = 0;
+            track_last_evidence_ms = now;
+        }
+        else
+        {
+            track_white_straight = 0;
+        }
+    }
+#endif
 
     if(TRACK_PATH_LOST == track_path_state)
     {
@@ -1959,12 +2013,14 @@ static void track_deviation (void)
             dev   = track_last_good_dev;
             norm  = track_last_good_norm;
             trend = track_last_good_trend;
+            trend_lag = trend;                          // [V5.33]
         }
         else
         {
             dev = 0;
             norm = 0;
             trend = 0;
+            trend_lag = 0;                              // [V5.33]
         }
     }
     else
@@ -1984,9 +2040,16 @@ static void track_deviation (void)
         if(track_dev_lim_valid)
         {
             int16 d = (int16)(dev - track_dev_lim);
+            /* [V5.33] 环岛窗口(候选/active)回到 13:07 那版的 12 px/帧:
+               入环时中线一步跳 40~60 px, 6 会把基础环拖后 7 帧, 而环岛的偏置与出环帧数按 12 标定. */
+            int16 step_max = TRACK_DEV_STEP_MAX;
 
-            if(d > TRACK_DEV_STEP_MAX)  { dev = (int16)(track_dev_lim + TRACK_DEV_STEP_MAX); }
-            if(d < -TRACK_DEV_STEP_MAX) { dev = (int16)(track_dev_lim - TRACK_DEV_STEP_MAX); }
+            if((0 != element_ref_ring_active()) || (0U != element_ref_ring_candidate()))
+            {
+                step_max = TRACK_DEV_STEP_MAX_RING;
+            }
+            if(d > step_max)  { dev = (int16)(track_dev_lim + step_max); }
+            if(d < -step_max) { dev = (int16)(track_dev_lim - step_max); }
         }
         track_dev_lim       = dev;
         track_dev_lim_valid = 1;
@@ -2005,6 +2068,7 @@ static void track_deviation (void)
     track_dev = dev;
     track_dev_norm = norm;
     track_trend = trend;
+    track_trend_lag = trend_lag;
 }
 
 void track_set_lookahead (uint8 row)
@@ -2637,8 +2701,17 @@ void track_cross_reset (void)
 
 void track_cross_set_enable (uint8 en)
 {
+#if ELEMENT_REF_FUSE
+    /* [V5.33] 定版"开环岛、不开十字": FUSE=1 时 V5.14 会把十字/整片白判成 RING 并点火
+     * 环岛八态, 环岛补线在十字里是错的(2026-12-03 cross4 f108/f773 实测), 所以十字在
+     * 这一版里运行期也不许打开 —— 串口 `:` 按下去只会打印 cross=0. */
+    (void)en;
+    track_cross_enable = 0;
+    track_cross_reset();
+#else
     track_cross_enable = (uint8)((0 != en) ? 1U : 0U);
     if(0 == track_cross_enable) { track_cross_reset(); }
+#endif
 }
 
 uint8 track_cross_get_enable (void)

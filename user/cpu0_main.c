@@ -335,6 +335,9 @@ int core0_main(void)
                 printf("V542 w_est=%u la_src=%u dev_step=%u wfol_decay_ms=%u\r\n",
                        (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
                        (unsigned)TRACK_DEV_STEP_MAX, (unsigned)TRACK_WFOL_TREND_DECAY_MS);
+                printf("white_straight=%u (1=È«°×Ö±ÐÐ) white_rows=%u meas=%u\r\n",
+                       (unsigned)track_white_straight, (unsigned)track_whiteout_rows,
+                       (unsigned)track_measured_rows);
                 printf("D en=%u T=%d/1000 rate=%d px/s term=%d milli\r\n",
                        (unsigned)control_get_dev_rate_en(),
                        (int)control_get_dev_rate_t_x1000(),

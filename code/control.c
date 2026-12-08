@@ -26,6 +26,14 @@ static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: ÇúÂÊÇ°À¡Ô
 static float ctrl_curv_abs_f      = 0.0f;      // V5.9.3: ÂË²¨ºóµÄ |d2| (µ¥Ö¡¼â·å±»Ì¯Æ½)
 extern uint8 element_ref_ring_candidate (void);   /* [V5.31] »·µººòÑ¡(ËøÉÏÖ®Ç° 10 Ö¡)Ò²Òª½µËÙ */
 
+/* [V5.33] »·µº´°¿Ú = »·µº active »ò ÒÑ½øÈëºòÑ¡(Ëø¶¨Ç° 10 Ö¡).
+   ´°¿ÚÄÚ: ËÙ¶ÈËø 18xÏàÎ»ÏµÊı + ×ªÏò×ß 13:07 ÄÇ°æÂÉ; ´°¿ÚÍâÒ»ÇĞÕÕĞÂ»ù´¡»·. */
+static uint8 ctrl_ring_window (void)
+{
+    if((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type)) { return 1U; }
+    return (0U != element_ref_ring_candidate()) ? 1U : 0U;
+}
+
 
 // V5.9.3: |d2| Ò»½×ÂË²¨. Êµ²â |d2| ÖĞÎ» 8¡¢p90 20¡¢max 80 ¡ª¡ª Ö±½ÓÄÃµ¥Ö¡ÖµËãÏŞËÙ,
 //   Ò»¸ö»µÖ¡¾Í»á°Ñ base ´Ó 20 ¿³µ½ 6~12, ³µÉíÒ»¶Ù. tau=100 ms: µ¥Ö¡ 80 Ö»°Ñ 8 À­µ½ 22,
@@ -47,6 +55,7 @@ static void ctrl_curv_abs_update (uint32 dt_ms)
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
+static float ctrl_trend_lag_f = 0.0f;   // [V5.33] ÀÏ¶¨Òå trend µÄÍ¬ÀàÂË²¨(»·µº´°¿ÚÓÃ)
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
 static float ctrl_dev_kp_ref = CTRL_DEV_KP_DEFAULT;   // V5.4.6: ÓÃ»§µ÷µÄ°ó¶¨²ÎÊı(ÔÚ REF_ROW ÉÏ)
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
@@ -421,6 +430,7 @@ static void ctrl_reset_motion (void)
     ctrl_frame_dt_ms = 20;
     ctrl_dev_f = 0.0f;
     ctrl_trend_f = 0.0f;
+    ctrl_trend_lag_f = 0.0f;
     ctrl_turn_ratio = 0.0f;
     ctrl_hold_ratio = 0.0f;
     ctrl_target_l_f = 0.0f;
@@ -839,6 +849,7 @@ void control_vision_update (void)
         ctrl_turn_ratio = 0.0f;
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
+        ctrl_trend_lag_f = 0.0f;
         ctrl_dev_rate_reset();
         ctrl_element_active_last = 0;
         ctrl_element_hold_last   = 0;
@@ -847,6 +858,13 @@ void control_vision_update (void)
 
     /* 2026-12-08: ËÙÂÊ¹À¼ÆÃ¿Ö¡¶¼ÅÜ(²»¹Ü path_state), ±£Ö¤ `4` ´ò¿ªÊ±ËÙÂÊÒÑ¾­ÊÕÁ²;
      * ×ªÏòÊ¹ÓÃÖ»ÔÚ NORMAL/RECOVERY/WHITEOUT ·ÖÖ§Àï×ö. */
+    if(0 != track_white_straight)
+    {
+        /* 2026-12-08: È«°×Ö±ĞĞÆÚ¼ä°ÑÎ¢·ÖÏîÇåµô. ·ñÔò dev ´Ó -40 ±»À­»Ø 0 µÄ¹ı³Ì
+         * »á±»µ±³É 300 px/s µÄÔË¶¯, ´ò³ö ~50 milli µÄ¼ÙÌßÍÈ, ÕıºÃ°Ñ"Ö±ĞĞ"ÆÆ»µµô. */
+        ctrl_dev_rate_reset();
+        dev_sample = 0;
+    }
     ctrl_dev_rate_update(dev_sample, dt_ms);
     /* 2026-12-08: ËÙÂÊÏî×ÔÉíÔÙµÍÍ¨Ò»´Î (¦Á=0.5, ¦Ó¡Ö29 ms). Êµ²âÖ±µÀÉÏ |D| ÓĞ 15.4 milli,
      * ºÍ |P| 14.6 Ò»¸öÁ¿¼¶, ÀïÃæ»ù±¾¶¼ÊÇËÙÂÊ¹À¼ÆµÄÔëÉù; µÍÍ¨Ò»°ë, ÏàÎ»´ú¼ÛÔ¼ 0.2 rad @0.85 Hz.
@@ -875,16 +893,32 @@ void control_vision_update (void)
         case TRACK_PATH_WHITEOUT_FOLLOW:
             ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
+            ctrl_trend_lag_f += filter_alpha * ((float)track_trend_lag - ctrl_trend_lag_f);
             /* 2026-12-08: + dev_rate_term = Kd*T*d(dev)/dt ¡ª¡ª ²¹µôÕâ¸ù»·ÉÏÎ¨Ò»µÄ×èÄá.
              * ·ûºÅÓë Kd Í¬Ïò: P ÊÇ¸º·´À¡(dev Õı -> ÍùÕı´ò), ËÙÂÊÏîÔÚ dev ¼ÌĞø±ä´óÊ±¶à´òÒ»µã,
              * Ïàµ±ÓÚÌáÇ°ÊÕÊÖ, ÕâÊÇ³¬Ç°, ²»ÊÇÕı·´À¡. */
             /* 2026-12-08: la_src != 1 (µ¥±ß²¹Ïß/ÎŞĞ§) Ê±, dev Àï»ì×Å²¹ÏßÎó²î,
              * P Óë D Á½ÏîÒ»Æğ½µÈ¨; trend À´×ÔÄâºÏ(ÓÃÕæÊµĞĞ), ²»½µ. */
             dev_gain = (1U == (uint8)track_debug_la_src) ? 1.0f : ctrl_la2_gain;
-            target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
-                            ctrl_trend_kp * ctrl_trend_f +
-                            ctrl_trend_ff * (float)track_trend +
-                            ctrl_curv_ff_term()) * ctrl_steer_sign;
+#if CTRL_RING_LEGACY_STEER
+            if(0 != ctrl_ring_window())
+            {
+                /* [V5.33] ÒÆÖ² 13:07 ÄÇ°æ(V5.24 »·µº)µÄ×ªÏòÂÉ:
+                 *   ratio = Kd*dev + Kt*trend_lag + Kff*trend_lag  (ÎŞ D Ïî, trend ¿´ºó·½)
+                 * »·µº½×¶ÎÆ«ÖÃÓë³ö»·Ö¡Êı¾ÍÊÇ°´ÕâÌ×±ê¶¨µÄ; la2 ÔöÒæÄ¬ÈÏ 1.0, ²»¸Ä±ä½á¹û. */
+                target_ratio = ((ctrl_dev_kp * ctrl_dev_f) * dev_gain +
+                                ctrl_trend_kp * ctrl_trend_lag_f +
+                                ctrl_trend_ff * (float)track_trend_lag +
+                                ctrl_curv_ff_term()) * ctrl_steer_sign;
+            }
+            else
+#endif
+            {
+                target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
+                                ctrl_trend_kp * ctrl_trend_f +
+                                ctrl_trend_ff * (float)track_trend +
+                                ctrl_curv_ff_term()) * ctrl_steer_sign;
+            }
             /* V5.15: ÔªËØ²ã×ªÏòÆ«ÖÃ(»·µº°ËÌ¬). ÎÒÃÇµÄ»úÎ»²¹ÏßÖ»ÄÜ°Ñ dev À­µ½ -20 ×óÓÒ,
                °´ Kd ÕÛ³É ratio Ö»ÓĞ 0.05, ³µÖ±×Å³å³ö»·µº¿Ú -> »·µº½×¶ÎÖ±½Ó¼ÓÆ«ÖÃ¡£ */
             if(0 != element_guidance.steer_bias)
@@ -949,6 +983,7 @@ void control_vision_update (void)
             ctrl_hold_ratio = 0.0f;
             ctrl_dev_f = 0.0f;
             ctrl_trend_f = 0.0f;
+            ctrl_trend_lag_f = 0.0f;
             break;
     }
 
@@ -989,8 +1024,7 @@ void control_vision_update (void)
        ¸ú×ÅÓÃ»§µÄ½×¶ÎËÙ¶È×ß»á³öÏÖ: base24 Ê±Èë»· 16.8(+33%)¡¢»·ÄÚ 18(+18%) -> ³ö»·¹Õ¶à¹ÕÉÙ¡¢
        ×óÓÒ»·Ê±ºÃÊ±»µ(19:19 ÓÒ»· EXIT2 ´òÂú¡¢×ó»· 15 Ö¡²»¹Õ; 19:52 ×ó»·¼ÙËø¶¨ºóÌø¹ıÕû¶Î)¡£
        ÏÖÔÚ: »·µººòÑ¡/»·µº active Ò»ÂÉ 18£¬LOST Ê± 10.8£¬ÓëÓÃ»§ base ÎŞ¹Ø¡£ */
-    if(((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type))
-       || (0U != element_ref_ring_candidate()))
+    if(0 != ctrl_ring_window())        /* [V5.33] Óë×ªÏòÂÉÍ¬Ò»¸ö´°¿ÚÅĞ¾İ */
     {
         /* [V5.31] »·µº¶ÎËÙ¶È**ºãÎª 18**£º²»¿´ÓÃ»§ base¡¢²»³ËÏàÎ»Ëõ·Å(70/85/95)¡¢ºòÑ¡ÆÚ¾Í¿ªÊ¼½µ¡£ */
         float ring_ref = (float)CTRL_SCHED_BASE_RING_REF;

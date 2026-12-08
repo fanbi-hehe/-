@@ -119,6 +119,12 @@
 #define CTRL_LA2_GAIN_STEP      (0.05f)
 
 #define CTRL_DEV_RATE_ENABLE    (1)
+/* [V5.33] 环岛窗口内改用 13:07 那版转向律(纯 P + 后方 trend, 不加 D 项).
+ * 为什么: 环岛的阶段偏置(入环 100/环内 0/EXIT1 100/EXIT2 50 milli)、出环帧数、
+ *   补线偏移都是在"没有 D 项 + trend 看后方 + base 12.6~17.1"那套下标定的;
+ *   新基础环的 D 项在入环那一下能多给 30~60 milli(dev 被 120 px/s 限幅),
+ *   等于把 AB 实测调好的偏置又加了一档. 想用新律试环岛就把它改 0. */
+#define CTRL_RING_LEGACY_STEER  (1)
 #define CTRL_DEV_RATE_T         (0.25f)   /* 2026-12-08 晚: 试过 0.40, 变差 —— 同一 fit 设置下
                                            * mean|dturn| 6.6->11.6, |dturn|>=30 占比 3.4%->10.3%,
                                            * 掉线踢腿峰值 70->96, 而 dev 没变好. 超前项在放大速率噪声,
