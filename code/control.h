@@ -26,21 +26,34 @@
  * 注意: 元素层 element_guidance.active 一旦置位(含误触发/卡住), 这一段就固定给 18;
  *       直道上只跑 18 就是元素层卡死的信号, 按 `?` 看 el st. */
 #define CTRL_SCHED_ENABLE           (1)
-#define CTRL_SCHED_BASE_STRAIGHT    (28)   /* 2026-12-08 22:00: 24 -> 28 (第一次真提速).
-                                            * 21:27 那趟 base_cmd 设到 28, 但 base_out 有 40~43% 的帧
-                                            * 还是 24.0、一帧没超过 24 —— 上限把 28 吃掉了, 等于没试.
-                                            * 判据: 看干净直道的 |dev| p90 和 |dturn|>=30 占比有没有变差.
-                                            *
-                                            * [V5.32] 当初 24->20 是因为"环岛接近段也跑这个速度, 24 时环岛锁点/入口判据会漂";
-                                            * 现在 ELEMENT_ENABLE=0, 环岛层整层不跑(候选/锁定都不存在), 这个顾虑不成立;
-                                            * 元素层重新打开时环岛段由 CTRL_SCHED_BASE_RING_REF(18) 兜住, 与本项无关. */
+#define CTRL_SCHED_BASE_STRAIGHT    (24)   /* 直道速度上限.
+                                            *
+                                            * 2026-12-08 21:45: 28 -> 24 回退. 28 跑了两次
+                                            * (21:36 / 21:42) 都比 24 差:
+                                            *   |dev| 均值 20.2 -> 27.6, la1 8.9 -> 14.9,
+                                            *   mean|ddev| 1.04 -> 2.23, |dev|>40 占比 19% -> 27%.
+                                            * 原因不是视觉, 是权限: 差速量 = base x Kd_eff x dev
+                                            * = 0.04 x dev (与车速无关, 这是 GAIN_REF_BASE=20 的设计),
+                                            * 而弯里需要的差速 ∝ v —— 28 比 24 少 17% 权限, 车跑宽.
+                                            * 要再提速, 先抬 CTRL_GAIN_REF_BASE 20 -> 24 (差速 +20%),
+                                            * 再动这里. 一次只动一个.
+                                            *
+                                            * 历史: [V5.32] 24->20 是因为"环岛接近段也跑这个速度,
+                                            * 24 时环岛锁点/入口判据会漂"; 现在 ELEMENT_ENABLE=0,
+                                            * 环岛层整层不跑, 这个顾虑不成立; 重开时环岛段由
+                                            * CTRL_SCHED_BASE_RING_REF(18) 兜住. */
+#define CTRL_SCHED_DEV_GUARD        (20)   /* 2026-12-08: dev 兜底起点(连续映射, 不是阈值开关).
+                                            * |dev| 20 -> 35 之间, base 从 STRAIGHT 线性压到 BASE_DEV.
+                                            * 依据: base>=27 的帧里有 299 帧 |dev|>=30(最大 67),
+                                            * 车在弯里却按直道速度跑, 而曲率在那些帧恰好算不出来. */
+#define CTRL_SCHED_DEV_FULL         (35)   /* |dev| >= 此值 -> base 降到下面那档 */
+#define CTRL_SCHED_BASE_DEV         (18)   /* dev 兜底档 */
 #define CTRL_SCHED_BASE_ELEMENT     (18)
 #define CTRL_SCHED_BASE_RING_REF    (18)   /* [V5.32] 环岛段速度 = 18 × 相位缩放(入环 12.6/环内 15.3/RECOVERY 17.1)
                                            * = 13:07 那版(base18)的实际速度；候选期就开始锁，不跟用户阶段速度。 */
-#define CTRL_SCHED_DEV_GUARD        (30)   /* 2026-12-08: dev 兜底. |dev| >= 此值时把 base 压到下面那档.
-                                          * 依据: base>=27 的帧里有 299 帧 |dev|>=30(最大 67), 车在弯里
-                                          * 却按直道速度跑; 曲率在那些帧又恰好算不出来, 指望不上. */
-#define CTRL_SCHED_BASE_DEV         (20)   /* dev 兜底档 */
+#define CTRL_SCHED_DROP_STEP        (4.0f) /* 每 20 ms 允许往下掉几档.
+                                            * 原来 clamp 是瞬间跳(一帧能掉 6 档), 而回升是 2/帧 ->
+                                            * 速度是"瞬间掉 + 慢慢回"的锯齿, 差速跟着跳, 就是打摆. */
 #define CTRL_SCHED_BASE_MIN         (16)
 #define CTRL_SCHED_D2_LO            (5)
 #define CTRL_SCHED_D2_HI            (14)

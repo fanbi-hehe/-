@@ -772,10 +772,25 @@ static float ctrl_sched_cap (void)
               k * ((float)CTRL_SCHED_BASE_STRAIGHT - (float)CTRL_SCHED_BASE_MIN);
     }
 
-    /* dev 兜底: 偏了这么多就别跑直道速度了, 先回来 */
-    if((dev >= (int16)CTRL_SCHED_DEV_GUARD) || (dev <= -(int16)CTRL_SCHED_DEV_GUARD))
+    /* dev 兜底: 连续映射, 不做阈值开关.
+     * 2026-12-08 21:42 那趟用的是"|dev|>=30 就压到 20"的硬阈值, 车在阈值附近来回穿,
+     * base 28<->20 一帧一跳 —— 这就是"使劲打摆". 改成 |dev| 20~35 之间线性从
+     * STRAIGHT 压到 BASE_DEV, dev 平滑变化则速度也平滑变化. */
     {
-        if(cap > (float)CTRL_SCHED_BASE_DEV) { cap = (float)CTRL_SCHED_BASE_DEV; }
+        int16 ad = (int16)((dev >= 0) ? dev : -dev);
+        float f;
+
+        if(ad > (int16)CTRL_SCHED_DEV_GUARD)
+        {
+            f = ((float)ad - (float)CTRL_SCHED_DEV_GUARD) /
+                ((float)CTRL_SCHED_DEV_FULL - (float)CTRL_SCHED_DEV_GUARD);
+            if(f > 1.0f) { f = 1.0f; }
+            {
+                float cap_dev = (float)CTRL_SCHED_BASE_STRAIGHT -
+                                f * ((float)CTRL_SCHED_BASE_STRAIGHT - (float)CTRL_SCHED_BASE_DEV);
+                if(cap_dev < cap) { cap = cap_dev; }
+            }
+        }
     }
     return cap;
 }
@@ -1003,7 +1018,10 @@ void control_vision_update (void)
         float sched = ctrl_sched_cap();
         if(ctrl_base_f > sched)
         {
-            ctrl_base_f = sched;
+            /* 2026-12-08: 降也限速. 原来是一帧跳到 sched(实测一帧掉 6 档),
+             * 回升是 2/帧 -> 锯齿. 差速 = base x ratio 跟着一起跳, 就是打摆. */
+            ctrl_base_f -= CTRL_SCHED_DROP_STEP;
+            if(ctrl_base_f < sched) { ctrl_base_f = sched; }
             if(0 != element_guidance.active) { ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT; }
             else                              { ctrl_plan_limit_reason = CTRL_LIMIT_CURVE; }
         }
