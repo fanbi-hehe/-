@@ -180,6 +180,8 @@ static float  ctrl_dev_rate_t    = CTRL_DEV_RATE_T;       // 超前时间 s
 static float  ctrl_dev_trk_pos   = 0.0f;                  // alpha-beta 位置估计
 static float  ctrl_dev_trk_rate  = 0.0f;                  // alpha-beta 速率估计 px/s
 static uint8  ctrl_dev_trk_vld   = 0;                     // 0 = 跟踪器还没吃到第一帧
+static uint8  ctrl_dev_trk_src   = 0;                     // 上一帧的中线来源(la_src), 换源就重新对齐
+static float  ctrl_dev_rate_term = 0.0f;                  // 速率项(已低通), ratio 单位
 static int16  ctrl_dev_rate_out  = 0;
 static int16  ctrl_dev_rate_milli = 0;                    // 速率项折算成 ratio 千分(调试)
 
@@ -681,11 +683,15 @@ static void ctrl_dev_rate_update (int16 dev, uint32 dt_ms)
     if(dt < 0.001f) { dt = 0.001f; }
     /* 首帧(发车/复位后)直接对齐位置, 速率保持 0: 否则 dev 从 0 跳到第一帧的值
      * 会被当成一次阶跃, 微分项在起步第一帧甩出 100+ px/s -> 发车又拐。 */
-    if(0 == ctrl_dev_trk_vld)
+    /* 2026-12-08: 换源(双边实测 <-> 单边估计)时中线是一次"测量跳变", 实测 9.15 px vs
+     * 稳态 1.32 px. 微分项不该去追它 —— 追了就是每 1 s 一次的踢腿(过零处 |ΔD| 最大 250,
+     * 是撞限幅造成的). 这里直接把跟踪器对齐到新的 dev, 速率清 0. */
+    if((0 == ctrl_dev_trk_vld) || (track_debug_la_src != ctrl_dev_trk_src))
     {
         ctrl_dev_trk_pos  = (float)dev;
         ctrl_dev_trk_rate = 0.0f;
         ctrl_dev_rate_out = 0;
+        ctrl_dev_trk_src  = track_debug_la_src;
         ctrl_dev_trk_vld  = 1;
         return;
     }
@@ -701,6 +707,7 @@ static void ctrl_dev_rate_update (int16 dev, uint32 dt_ms)
 static void ctrl_dev_rate_reset (void)
 {
     ctrl_dev_trk_vld  = 0;
+    ctrl_dev_trk_src  = 0;
     ctrl_dev_trk_pos  = 0.0f;
     ctrl_dev_trk_rate = 0.0f;
     ctrl_dev_rate_out = 0;
@@ -812,8 +819,14 @@ void control_vision_update (void)
     /* 2026-12-08: 速率估计每帧都跑(不管 path_state), 保证 `4` 打开时速率已经收敛;
      * 转向使用只在 NORMAL/RECOVERY/WHITEOUT 分支里做. */
     ctrl_dev_rate_update(dev_sample, dt_ms);
-    dev_rate_term = (0 != ctrl_dev_rate_en) ?
-                    (ctrl_dev_kp * ctrl_dev_rate_t * (float)ctrl_dev_rate_out) : 0.0f;
+    /* 2026-12-08: 速率项自身再低通一次 (α=0.5, τ≈29 ms). 实测直道上 |D| 有 15.4 milli,
+     * 和 |P| 14.6 一个量级, 里面基本都是速率估计的噪声; 低通一半, 相位代价约 0.2 rad @0.85 Hz.
+     * 关掉 `4` 时也照样跟, 免得再打开时是一次阶跃. */
+    {
+        float raw = ctrl_dev_kp * ctrl_dev_rate_t * (float)ctrl_dev_rate_out;
+        ctrl_dev_rate_term += 0.5f * (raw - ctrl_dev_rate_term);
+    }
+    dev_rate_term = (0 != ctrl_dev_rate_en) ? ctrl_dev_rate_term : 0.0f;
     ctrl_dev_rate_milli = ctrl_round_i16(dev_rate_term * 1000.0f);
 
     if(0 == ctrl_base_cmd)
@@ -897,7 +910,10 @@ void control_vision_update (void)
                 break;
             }
             ctrl_base_f = 0.0f;
-            ctrl_turn_ratio = 0.0f;
+            /* 2026-12-08: 不再硬置 0 —— 实测那一下能一帧跳 210 milli(绕过 slew),
+             * 车就是"顿一下". 走 slew 限幅, 3 帧退到 0, 手感和连续性都保住;
+             * 真 LOST 时 base 已经在斜坡归零, 转向慢慢居中不影响停车. */
+            ctrl_ratio_limited(0.0f, dt_ms);
             ctrl_hold_ratio = 0.0f;
             ctrl_dev_f = 0.0f;
             ctrl_trend_f = 0.0f;

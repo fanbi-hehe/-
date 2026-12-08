@@ -79,7 +79,10 @@
 #define CTRL_DEV_RATE_T_MIN     (0.00f)
 #define CTRL_DEV_RATE_T_MAX     (0.60f)
 #define CTRL_DEV_RATE_T_STEP    (0.05f)
-#define CTRL_DEV_RATE_MAX       (250.0f)   /* px/s: 微分输入限幅, 防 la_src 切换的 dev 台阶打飞 */
+#define CTRL_DEV_RATE_MAX       (120.0f)   /* px/s: 微分输入限幅.
+                                           * 2026-12-08: 250 -> 120. 实测过零处 |ΔD| 最大 250 milli
+                                           * = 撞限幅; 直道摆动峰值速率约 90 px/s, 120 留 30% 余量够用,
+                                           * D 项上限也从 104 降到 50 milli. */
 #define CTRL_DEV_TRK_A          (0.55f)
 #define CTRL_DEV_TRK_B          (0.16f)
 /* 随速增益衰减 (2026-12-04): 差速量 = base x ratio, 所以航向环增益正比于车速.

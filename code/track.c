@@ -33,6 +33,7 @@ uint8 track_mid_uniform[TRACK_UNIFORM_NUM];
 int16 track_dev                = 0;
 int16 track_dev_norm           = 0;
 int16 track_trend              = 0;
+static uint32 track_lost_since_ms = 0;          // 2026-12-08: LOST 起点(宽限用)
 int16  track_fit_dev   = 0;
 int16  track_fit_trend = 0;
 int16  track_fit_curv  = 0;
@@ -1700,10 +1701,11 @@ static void track_deviation (void)
         track_debug_la_src = la_src;
         dev = far_mid - (TRACK_W / 2);
         trend = far_mid - near_mid;
-        /* 2026-12-08: 拟合优先. 只用本帧同一批实测行, 不合格(行数/残差)就保持上面的两点法. */
+        /* 2026-12-08: 拟合只接管 trend (斜率) —— 它是"整条线"的量, 用 38 行最小二乘
+         * 比相隔 30 行的两点相减干净得多. dev 保持前瞻行的实测值: 48 行的二次拟合在 S 弯里
+         * 会把两段弯平均掉, 车按"平均"走就不丝滑. 曲率走 track_fit_curv (不经过这里). */
         if(track_fit_scan(la))
         {
-            dev   = track_fit_dev;
             trend = track_fit_trend;
         }
         if(hw < 1) { hw = 1; }
@@ -1872,13 +1874,29 @@ static void track_deviation (void)
     {
         track_lost_flag = 1;
         track_path_hold_ms = 0;
-        dev = 0;
-        norm = 0;
-        trend = 0;
+        /* 2026-12-08: LOST 头 TRACK_LOST_HOLD_MS 保持上一帧的 dev/trend.
+         * 原先立刻清零, 而 control.c 的 LOST 分支又把 ctrl_turn_ratio 硬置 0 ——
+         * 一次掉线就是"轮子瞬间打直再甩回去". 速度侧不受影响: 仍然按 LOST 处理
+         * (track_lost_flag / track_path_state / base 斜坡全都不变), 只是转向输入
+         * 多留 60 ms 的连续性; 真丢了 60 ms 之后照旧归零. */
+        if(0 == track_lost_since_ms) { track_lost_since_ms = now; }
+        if((now - track_lost_since_ms) < TRACK_LOST_HOLD_MS)
+        {
+            dev   = track_last_good_dev;
+            norm  = track_last_good_norm;
+            trend = track_last_good_trend;
+        }
+        else
+        {
+            dev = 0;
+            norm = 0;
+            trend = 0;
+        }
     }
     else
     {
         track_lost_flag = 0;
+        track_lost_since_ms = 0;
     }
 
     // V5.4.2: dev 帧间限幅. 只在真实测量类状态下生效;

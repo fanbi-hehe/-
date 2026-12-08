@@ -69,7 +69,13 @@
 #define TRACK_WHITEOUT_DEV_JUMP_MAX    (60)
 
 // V5.4.2: 时间维防护. V5.4.1 及以前只有行间平滑, 没有帧间平滑, 视觉单帧跳变会直接进控制器.
-#define TRACK_DEV_STEP_MAX             (12)      // dev 每帧最大变化(px); 实测 20 ms 车走不到 1 px
+#define TRACK_DEV_STEP_MAX             (6)       // dev 每帧最大变化(px).
+                                                  // 2026-12-08: 12 -> 6. 物理上限: ratio 到 0.30 时
+                                                  // yaw ≈ 0.96 rad/s, × 前瞻 395 mm = 380 mm/s ≈ 274 px/s
+                                                  // ≈ 6 px/帧; 12 等于放过了视觉的假跳变(实测单帧 18 px)
+#define TRACK_LOST_HOLD_MS             (60U)     // 2026-12-08: LOST 头 60 ms 保持上一帧 dev/trend.
+                                                  // 实测掉线中位 12 帧(0.26 s), 一进来就清零会让转向
+                                                  // 一帧从 -210 掉到 0, 恢复再甩回 -280 —— 弯里不丝滑的主因
 #define TRACK_WFOL_TREND_DECAY_MS      (400U)    // WFOL 持续超过此毫秒后, 冻结趋势开始衰减
 #define TRACK_WFOL_TREND_DECAY_NUM     (97)      // 每个控制帧保留 97/100
 #define TRACK_WFOL_TREND_DECAY_DEN     (100)
@@ -393,8 +399,8 @@ typedef enum
  * 拟合用 40 行左右, 残差还能当场算出来, 顺便把曲率一起给出来 (曲率前馈就用它).
  * `&` 现场开关, 便于 A/B. */
 #define TRACK_FIT_ENABLE        (1)
-#define TRACK_FIT_UP            (20)     // 前瞻行往上(远处)取几行
-#define TRACK_FIT_DOWN          (28)     // 往下(近处)取几行
+#define TRACK_FIT_UP            (16)     // 前瞻行往上(远处)取几行 (2026-12-08: 20->16, 收窄平均跨度)
+#define TRACK_FIT_DOWN          (22)     // 往下(近处)取几行 (2026-12-08: 28->22)
 #define TRACK_FIT_MIN_ROWS      (10U)    // 至少几行才采用
 #define TRACK_FIT_MIN_SPAN      (16)     // 参与行必须跨多少行(防止全挤在一侧)
 #define TRACK_FIT_RMS_MAX       (35)     // 残差上限, px x10 (= 3.5 px)
