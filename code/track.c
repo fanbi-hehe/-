@@ -51,6 +51,10 @@ static uint8 track_fit_en = 1;
 uint8 track_lost_flag          = 0;
 uint8 track_narrow_flag        = 0;
 uint8 track_overexposed        = 0;
+uint8  track_narrow_rows       = 0;
+int16  track_narrow_mid        = TRACK_W / 2;
+uint8  track_narrow_row        = 255;
+uint8  track_narrow_w          = 0;
 int8  track_obstacle_side       = 0;
 uint8 track_mean               = 0;
 uint8 track_dark_pct           = 0;
@@ -1400,9 +1404,18 @@ static void track_detect_narrow (void)
     uint8 narrow_rows = 0;
     uint8 left_rows   = 0;                      // 行宽变窄且是左边往右压
     uint8 right_rows  = 0;                      // 行宽变窄且是右边往左压
+    int32 mid_sum     = 0;
+    uint8 mid_n       = 0;
+    float k_sum       = 0.0f;
+    uint8 k_n         = 0;
+    float k           = 1.0f;
 
     track_narrow_flag   = 0;
     track_obstacle_side = 0;
+    track_narrow_rows   = 0;
+    track_narrow_mid    = TRACK_W / 2;
+    track_narrow_row    = 255;
+    track_narrow_w      = 0;
 
     for(y = 60; y < (TRACK_H - 15); y ++)
     {
@@ -1439,6 +1452,63 @@ static void track_detect_narrow (void)
         else if(right_rows > left_rows)
         {
             track_obstacle_side = 1;            // 障碍在右侧
+        }
+    }
+
+    /* 2026-12-08: 远场窄口. 近场(rows 65~105)求标尺 k = mean(w/model),
+     * 往外扫到前瞻行, w < PCT%*k*model 的行记窄行; 取最靠车那几行的中心当瞄准点.
+     * 这一步是为了"提前" —— 上面那段只扫 60~104 行, 窄口压到车上才开始判. */
+    for(y = 65; y < (int16)(TRACK_H - 15); y ++)
+    {
+        uint16 mw = (uint16)((uint16)track_half_width[y] * 2U);
+
+        if((0 == track_edge_valid[y]) || (mw < 20U)) { continue; }
+        if(track_right[y] <= track_left[y])          { continue; }
+        k_sum += (float)((int16)track_right[y] - (int16)track_left[y]) / (float)mw;
+        k_n ++;
+    }
+    if(k_n >= 8U)
+    {
+        k = k_sum / (float)k_n;
+
+        /* 从近往远扫: 前几行就是漏斗口(最靠车), 瞄准点用它们 */
+        for(y = (int16)track_lookahead_row; y >= (int16)TRACK_NARROW_ROW_LO; y --)
+        {
+            uint16 mw = (uint16)((uint16)track_half_width[y] * 2U);
+            uint16 thr_w;
+            int16  w;
+
+            if((0 == track_edge_valid[y]) || (mw < 20U))                  { continue; }
+            if((TRACK_MID_BOTH_MEASURED != track_mid_src[y]) &&
+               (TRACK_MID_SINGLE_ESTIMATED != track_mid_src[y]))          { continue; }
+            w = (int16)track_right[y] - (int16)track_left[y];
+            if(w <= 10)                                                   { continue; }
+            thr_w = (uint16)((float)mw * k * (float)TRACK_NARROW_PCT / 100.0f);
+            if((uint16)w >= thr_w)                                        { continue; }
+
+            track_narrow_rows ++;
+            if((255U == track_narrow_row) || ((uint8)y > track_narrow_row)) { track_narrow_row = (uint8)y; }
+            if((0 == track_narrow_w) || ((uint8)w < track_narrow_w)) { track_narrow_w = (uint8)w; }
+            if(mid_n < TRACK_NARROW_MID_ROWS)          // 从近往远扫, 前几行就是最靠车的
+            {
+                mid_sum += (int32)track_mid_fixed[y];
+                mid_n ++;
+            }
+        }
+
+        if((track_narrow_rows >= TRACK_NARROW_MIN_ROWS) && (mid_n > 0U))
+        {
+            track_narrow_flag = 1;
+            track_narrow_mid  = (int16)(mid_sum / (int32)mid_n);
+            if(0 == track_obstacle_side)
+            {
+                /* 谁往里缩得多就是障碍在哪侧(供显示/后续用) */
+                int16 dl = (int16)track_left[(uint8)track_narrow_row]  - (int16)track_left[65];
+                int16 dr = (int16)track_right[(uint8)track_narrow_row] - (int16)track_right[65];
+
+                if(dl >  TRACK_OBSTACLE_EDGE) { track_obstacle_side = -1; }
+                else if(dr < -TRACK_OBSTACLE_EDGE) { track_obstacle_side = 1; }
+            }
         }
     }
 }

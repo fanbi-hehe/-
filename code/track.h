@@ -44,6 +44,20 @@
 #define TRACK_BREAK_TOL         (30)                    // сКиор╩пп╟в╤нжь╣Чп║сз -30 оЯкьепн╙╤ооъ
 #define TRACK_SLOPE_LIMIT       (3)                     // ╣╔пп╠ъоъп╠бйоч╥Ы, ╥юж╧╤ооъмБмфеэ╥и
 #define TRACK_LOST_ROWS         (5)                     // г╟у╟ппртобспп╖ппиысз╢кйЩепн╙╤╙оъ
+/* ---- 2026-12-08: т╤╢╕у╜©з(иХ╪фу╜╣ю / тснОу╪╣ю) ---------------------------
+ * ожЁ║р╩ж║(жПппа©): w/model тз rows 10~43 йг 0.82~0.90, rows 50~110 йг 1.07
+ * -> у╜©з╢с row 45(т╪ 500 mm)©╙й╪, у╜©зжппд╠х╣╠г╟цИв╪╣ЦвС 13 px(║ж50 mm)║ё
+ * т╜ю╢╣д track_detect_narrow ж╩и╗ rows 60~104(270~390 mm), у╜©зя╧╣╫Ё╣ио╡е╥╒ож;
+ * ╤Ьгр track_narrow_flag ж╩╦Ьотй╬сц, ©ьжф╢сц╩сц╧Щ ║╙║╙ уБ╬мйг"ю╢╡╩╪╟╧у"║ё
+ * ожтз: ╫ЭЁ║гС╠ЙЁъ k = mean(w/model), мЫмБи╗╣╫г╟у╟пп, w < PCT%*k*model ╪гу╜пп,
+ * х║вН©©Ё╣дг╪╦пп╣джппд╣╠цИв╪╣Ц║ё */
+#define TRACK_NARROW_ROW_LO     (18)                    // мЫмБи╗╣╫уБр╩пп
+#define TRACK_NARROW_PCT        (90)                    // w < 90% * k * дёпм©М ╪гн╙у╜пп.
+                                                        // ожЁ║й╣╡Б deficits: row 43 йг 18%, row 30 йг 12%,
+                                                        // row 20 йг 7% ║╙║╙ х║ 90 дэв╔╣╫б╘╤╥╤н(rows 21~43).
+                                                        // гЗюО╣д©и╪Шорр╡╩Ау╜, кЫрт control ╡Ю╪сак |curv| це╪В. */
+#define TRACK_NARROW_MIN_ROWS   (4U)                    // жаиыуБц╢╤Юу╜пп╡екЦйЩ
+#define TRACK_NARROW_MID_ROWS   (6U)                    // х║вН©©Ё╣╣д╪╦ппгСжппд
 #define TRACK_OBSTACLE_PCT      (60)                    // у╜╣ю: пп©Мп║сзоб╥╫╡н©╪пп╣д 60%
 #define TRACK_OBSTACLE_ROWS     (8)                     // у╜╣ю: а╛пЬппйЩ╤Юсз╢кж╣
 #define TRACK_OBSTACLE_EDGE     (4)                     // ╠ъоъоЮ╤тоб╥╫ 15 ппдзкУЁ╛╧Щ 4 px ╡екЦ╠╩уо╟╜╤╔в║
@@ -444,6 +458,10 @@ extern int16  track_trend;                              // т╤╢╕оЮ╤т╫Э╢╕╣д╨АоР╠Д╩
 extern uint8  track_lost_flag;                          // 1 = ╤╙оъ
 extern uint8  track_narrow_flag;                        // 1 = у╜╣ю / лЫ╠ъуо╟╜
 extern uint8  track_overexposed;
+extern uint8  track_narrow_rows;                        // ╠╬ж║у╜ппйЩ
+extern int16  track_narrow_mid;                         // у╜©зжппд x (px)
+extern uint8  track_narrow_row;                         // вН©©Ё╣╣ду╜пп(255 = нч)
+extern uint8  track_narrow_w;                           // вНу╜дгпп╣дй╣╡Б©М
 extern int8   track_obstacle_side;                      // уо╟╜/у╜╣ютзддр╩╡Ю: -1 вС, +1 ср, 0 нч/╡╩х╥╤╗
 extern uint8  track_mean;                               // ROI ф╫╬Ы╩р╤х
 extern uint8  track_dark_pct;                           // ROI жп╟╣оЯкьу╪╠х %
