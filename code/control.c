@@ -803,7 +803,6 @@ void control_vision_update (void)
     float filter_alpha;
     float dev_rate_term;
     float dev_gain;
-    float narrow_term;
     uint32 now = system_tick_ms;
     uint32 dt_ms;
     uint8 path_state = track_path_state;
@@ -882,21 +881,7 @@ void control_vision_update (void)
             /* 2026-12-08: la_src != 1 (单边补线/无效) 时, dev 里混着补线误差,
              * P 与 D 两项一起降权; trend 来自拟合(用真实行), 不降. */
             dev_gain = (1U == (uint8)track_debug_la_src) ? 1.0f : ctrl_la2_gain;
-            /* 2026-12-08: 窄口提前瞄准. 只有"窄口比前瞻行还远"才算提前量;
-             * 曲率大时不给(那是弯, 交给 P/trend, 否则两处领先量叠加会甩). */
-            narrow_term = 0.0f;
-#if CTRL_NARROW_ENABLE
-            if((0 != track_narrow_flag) && (track_narrow_row < track_lookahead_row) &&
-               ((0 == track_fit_ok) || (track_fit_curv > -(int16)120)) &&
-               ((0 == track_fit_ok) || (track_fit_curv <  (int16)120)))
-            {
-                narrow_term = CTRL_NARROW_WEIGHT * ctrl_dev_kp *
-                              (float)(track_narrow_mid - (TRACK_W / 2));
-                narrow_term = ctrl_clampf(narrow_term, -CTRL_NARROW_MAX, CTRL_NARROW_MAX);
-            }
-#endif
             target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
-                            narrow_term +
                             ctrl_trend_kp * ctrl_trend_f +
                             ctrl_trend_ff * (float)track_trend +
                             ctrl_curv_ff_term()) * ctrl_steer_sign;

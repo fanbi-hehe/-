@@ -495,10 +495,6 @@ int core0_main(void)
                 printf("seg near=%d far=%d S=%u (符号相反=拐点/S 弯)\r\n",
                        (int)track_fit_curv_near, (int)track_fit_curv_far,
                        (unsigned)track_fit_s);
-                printf("narrow=%u rows=%u mid=%d row=%u w=%u\r\n",
-                       (unsigned)track_narrow_flag, (unsigned)track_narrow_rows,
-                       (int)track_narrow_mid, (unsigned)track_narrow_row,
-                       (unsigned)track_narrow_w);
             }
             else if((ch == '(') || (ch == ')'))       // 2026-12-08: 单边帧降权系数
             {
