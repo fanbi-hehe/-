@@ -1722,6 +1722,7 @@ static void track_deviation (void)
     int16 dev = track_last_good_dev;
     int16 norm = track_last_good_norm;
     int16 trend = track_last_good_trend;
+    uint8 trend_ahead = 0;
     uint8 observation_valid = 0;
     uint8 edge_follow_valid = 0;
     int8 edge_follow_side = 0;
@@ -1753,12 +1754,33 @@ static void track_deviation (void)
         track_debug_la_src = la_src;
         dev = far_mid - (TRACK_W / 2);
         trend = far_mid - near_mid;
-        /* 2026-12-08: 拟合只接管 trend (斜率) —— 它是"整条线"的量, 用 38 行最小二乘
-         * 比相隔 30 行的两点相减干净得多. dev 保持前瞻行的实测值: 48 行的二次拟合在 S 弯里
-         * 会把两段弯平均掉, 车按"平均"走就不丝滑. 曲率走 track_fit_curv (不经过这里). */
+#if TRACK_TREND_AHEAD
+        /* 2026-12-08: 往前看. trend = mid(la-SPAN) - mid(la), 与老定义同号(远的减近的).
+         * 这样窄口/弯在 500~690 mm 处就能进 trend, 而不是等它到 395 mm. */
+        {
+            int16 ahead_row = (int16)(la - TRACK_TREND_AHEAD_SPAN);
+            int16 ahead_mid = 0;
+            int16 ahead_hw  = 0;
+
+            if(ahead_row < TRACK_ROI_TOP) { ahead_row = TRACK_ROI_TOP; }
+            if((ahead_row < la) && track_sample_mid(ahead_row, &ahead_mid, &ahead_hw))
+            {
+                int16 d = (int16)(ahead_mid - far_mid);
+
+                if((d <= TRACK_TREND_AHEAD_MAX) && (d >= -TRACK_TREND_AHEAD_MAX))
+                {
+                    trend = d;
+                    trend_ahead = 1;
+                }
+            }
+        }
+#endif
+        /* 2026-12-08: 拟合只在"往前也采不到"时接管 trend —— 它的窗口 (la-16..la+22)
+         * 不覆盖 la-30, 拿它去外推到 la-30 会放大误差(现场帧实测外推到 x(la+30)=182,
+         * 明显荒谬). 曲率仍然每帧都算(track_fit_curv 给调度用). */
         if(track_fit_scan(la))
         {
-            trend = track_fit_trend;
+            if(0 == trend_ahead) { trend = track_fit_trend; }
         }
         if(hw < 1) { hw = 1; }
         norm = dev * 100 / hw;
