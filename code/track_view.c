@@ -335,8 +335,8 @@ static void view_draw_param_page (uint32 frame, uint32 fps)
     sprintf(line, "DEV %4d   NRM %4d ", (int)track_dev, (int)track_dev_norm);
     ips200_show_string(4, y, line);            y += 24;
 
-    sprintf(line, "TRD%4d LA%3u A%u L%u ", (int)track_trend,
-            (unsigned)track_lookahead_row, (unsigned)control_get_auto_lookahead(),
+    sprintf(line, "TRD%4d LA%3u F%u L%u ", (int)track_trend,
+            (unsigned)track_lookahead_row, (unsigned)track_fit_ok,
             (unsigned)control_get_limit_reason());
     ips200_show_string(4, y, line);            y += 24;
 

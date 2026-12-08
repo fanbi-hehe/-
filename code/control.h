@@ -18,8 +18,6 @@
 #define CTRL_SPEED_LIMIT        ((int16)((int32)CTRL_SPEED_FULL * CTRL_SPEED_LIMIT_PCT / 100))
 #define CTRL_EXTENDED_SPEED_LIMIT   (60)
 #define CTRL_EXTENDED_SPEED_DEFAULT (1)   /* 2026-12-08: 开, 让直道真能到 24 (限速 24 时会被 24/(1+|ratio|) 压到 22); 上限由随速调度兜住 */
-#define CTRL_FF_LUT_DEFAULT         (0)
-#define CTRL_SPEED_PLANNER_DEFAULT  (0)
 /* ---- 随速调度 (2026-12-08) -------------------------------------------------
  * 直道 / 弯道 / 元素 三档速度, 只压 base, 完全不碰前瞻行.
  *   直道: 上限 24;  元素段: 固定 18;  弯道: 按曲率从 24 线性压到 16.
@@ -100,8 +98,6 @@
                                           // V5.4.6 回退: 同一份日志里斜率限幅只有 2/448 帧生效, 0.12 无害但也无用; 回 0.07 保持与 11-28 一致
 #define CTRL_FRAME_REF_MS         (20.0f)
 #define CTRL_FRAME_DT_MAX_MS      (40U)
-#define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
-#define CTRL_LA_CHANGE_MIN_MS       (100U)      // V5.4.6: 自动前瞻每步最短间隔(配合下面每步最多 4 行)
 // V5.4.6: 曲率自适应前瞻 (`!`). 三档 S0/S1/S2 + 滞回 + 每步限幅 + 换档要连续确认.
 //   判据是 track_debug_curv_d2 (三点二阶差分, 量纲 d2 ~= 9500/R(mm)):
 //     |d2| <= S1-HYST -> S0 直道/缓弯(65 行);  S1..S2 -> S1 过渡(56 行);  |d2| > S2+HYST -> S2 急弯/180(47 行)
@@ -110,14 +106,6 @@
 //   2026-11-29 实测: 直道 65 行不画龙, 急弯 47 行提前量够 -> 数值一律不动, 只把名字与注释改对
 //   (原名 FAR/MID/NEAR 正好和距离相反, 见 docs/记录/20261130_复盘_提速与十字计划.md 2.4).
 //   换机位要连 ctrl_la_dist_tab[] 一起重算, 否则 Kd 绑定和这三档都会偏.
-#define CTRL_LA_ROW_S0              (65U)       // 368 mm, 三档里最近(直道/缓弯)
-#define CTRL_LA_ROW_S1              (56U)       // 420 mm, 过渡
-#define CTRL_LA_ROW_S2              (47U)       // 484 mm, 三档里最远(急弯/180)
-#define CTRL_CURV_D2_S1             (6)         // 进 S1 阈值(px); 配 HYST 后 d2>8 进 S1, <4 退 S0
-#define CTRL_CURV_D2_S2             (11)        // 进 S2 阈值(px); 配 HYST 后 d2>13 进 S2, <9 退 S1
-#define CTRL_CURV_HYST              (2)         // 回退滞回(px)
-#define CTRL_LA_STEP_ROWS           (4U)        // 每次最多移动几行, 防 dev 台阶
-#define CTRL_LA_STEP_CONFIRM        (2U)        // 档号变大(=行号变小=看得更远)需连续确认的次数; 方向该不该反过来见清单 D10
 
 // V5.9: 曲率联动 (`9`) —— 一个曲率观测 + 一个时间常数, 同时决定 车速上限 / 前瞻 / 转向前馈.
 //   推导: 弯里 dev ≈ f·L/(2R), 而 L = v·T  =>  dev = f·v·T/(2R)
@@ -127,13 +115,7 @@
 //   所以"车速上限"和"前瞻上限"不是两个参数, 是同一个约束的两个投影, 不要分开调.
 //   保守档: T=1.0 s, D=70 px -> base 20 完全不变, base 26/30 在 R<520/600 mm 的弯里
 //   自动退回等效 base R/20. 想让弯里更快, 只有压 T 或放宽 D 两条路, 两条都要曲率前馈兜底.
-#define CTRL_LINK_T_S               (1.00f)     // 目标提前量(秒); 压小=弯里更快但转向更晚
-#define CTRL_LA_SPEED_MM_PER_BASE   (20.0f)     // 1 base = 0.02 m/s = 20 mm/s
-#define CTRL_LINK_DEV_ALLOW_PX      (70.0f)     // 弯里允许的 dev 上限(px); 画面硬顶是 94
-#define CTRL_CAM_F_PX               (140.0f)    // 实测焦距(px)
-#define CTRL_CURV_D2_TO_R           (9500.0f)   // d2 ≈ 9500/R(mm), 需随赛道标定
 #define CTRL_LINK_CAP_TAU_MS        (100.0f)    // |d2| 滤波时间常数; 单帧尖峰不许直接砍速度
-#define CTRL_LINK_CAP_STEP          (2.0f)      // cap 每帧最多变 2 base (约 100 base/s)
 
 
 // V5.8: 曲率前馈 —— 弯里的转向比由几何给, dev 只做残差修正.
@@ -150,7 +132,6 @@
 //   注意: `9`(曲率联动) 打开时本项被它接管 —— 前瞻跟着**限速后的实际车速**走.
 //   为什么需要: base 30(0.60 m/s) 配 420 mm 只有 0.70 s -> 直道发散(2026-11-30 实测打转).
 //   基准表: 20 -> 59 行(400 mm), 24 -> 47(484), 28 -> 38(568), 30 -> 35(596).
-#define CTRL_LA_SPEED_EN_DEFAULT    (0U)
 #define CTRL_LIMIT_NONE             (0)
 #define CTRL_LIMIT_OUTER_WHEEL      (1)
 #define CTRL_LIMIT_RECOVERY         (2)
@@ -233,19 +214,11 @@ void  control_adjust_trend_kp(int16 dir);
 void  control_adjust_trend_ff(int16 dir);
 void  control_adjust_ratio_slew(int16 dir);
 void  control_adjust_lookahead(int16 dir);
-void  control_toggle_auto_lookahead(void);
-uint8 control_get_auto_lookahead(void);
 void  control_adjust_curv_ff(int16 dir);
 int16 control_get_curv_ff_x10000(void);
-void  control_toggle_speed_lookahead(void);
-uint8 control_get_speed_lookahead(void);
 void  control_toggle_extended_speed(void);
 uint8 control_get_extended_speed(void);
 int16 control_get_speed_limit(void);
-void  control_toggle_ff_lut(void);
-uint8 control_get_ff_lut(void);
-void  control_toggle_speed_planner(void);
-uint8 control_get_speed_planner(void);
 uint8 control_get_limit_reason(void);
 uint32 control_get_frame_dt_ms(void);
 int16 control_get_dev_kp_x10000(void);        // V5.4.6: 绑定参数(REF_ROW 上的 Kd)

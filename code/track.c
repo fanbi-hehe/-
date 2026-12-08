@@ -9,6 +9,7 @@
 #include "code/element.h"                      /* 2026-12-08: 为了让 ELEMENT_ENABLE 在 track.c 里可见.
                                               * 不加这句 #if ELEMENT_ENABLE 会被当成 0, 环岛层被永久关掉. */
 #include <string.h>
+#include <math.h>
 
 //====================================================处理结果========================================================
 uint8 track_threshold          = 0;
@@ -32,6 +33,17 @@ uint8 track_mid_uniform[TRACK_UNIFORM_NUM];
 int16 track_dev                = 0;
 int16 track_dev_norm           = 0;
 int16 track_trend              = 0;
+int16  track_fit_dev   = 0;
+int16  track_fit_trend = 0;
+int16  track_fit_curv  = 0;
+uint8  track_fit_rows  = 0;
+uint8  track_fit_rms   = 0;
+uint8  track_fit_ok    = 0;
+#if (0 == TRACK_FIT_ENABLE)
+static uint8 track_fit_en = 0;
+#else
+static uint8 track_fit_en = 1;
+#endif
 uint8 track_lost_flag          = 0;
 uint8 track_narrow_flag        = 0;
 uint8 track_overexposed        = 0;
@@ -1543,6 +1555,109 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
     return 1;
 }
 
+/* 2026-12-08: 中线整体拟合. 推导与用途见 track.h TRACK_FIT_* 注释.
+ * 只用"这一行真有中线"的行 (边线实测/单边补线), 外推行和元素层画的线不参与. */
+static uint8 track_fit_scan (int16 la)
+{
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
+    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f;
+    float det, c0, c1, c2;
+    float span_lo = 0.0f, span_hi = 0.0f;
+    float rms;
+    int16 y, u;
+    int16 y0 = (int16)(la - TRACK_FIT_UP);
+    int16 y1 = (int16)(la + TRACK_FIT_DOWN);
+    uint8 n = 0;
+
+    track_fit_ok = 0;
+    if(0 == track_fit_en) { return 0; }
+    if(y0 < 0)            { y0 = 0; }
+    if(y1 > (TRACK_H - 1)){ y1 = TRACK_H - 1; }
+
+    for(y = y0; y <= y1; y ++)
+    {
+        uint8 src = track_mid_src[y];
+        float x;
+
+        if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { continue; }
+        if(0 == track_edge_valid[y]) { continue; }
+        x = (float)track_mid_fixed[y];
+        u = (int16)(y - la);
+        {
+            float uf = (float)u;
+            float u2 = uf * uf;
+
+            s0 += 1.0f; s1 += uf; s2 += u2; s3 += u2 * uf; s4 += u2 * u2;
+            t0 += x;    t1 += uf * x; t2 += u2 * x;
+            if(0 == n) { span_lo = uf; span_hi = uf; }
+            if(uf < span_lo) { span_lo = uf; }
+            if(uf > span_hi) { span_hi = uf; }
+            n ++;
+        }
+    }
+
+    track_fit_rows = n;
+    track_fit_rms  = 0;
+    if(n < TRACK_FIT_MIN_ROWS) { return 0; }
+    if((span_hi - span_lo) < (float)TRACK_FIT_MIN_SPAN) { return 0; }
+
+    /* 3x3 正规方程, Cramer 法则 */
+    det = s0 * (s2 * s4 - s3 * s3)
+        - s1 * (s1 * s4 - s3 * s2)
+        + s2 * (s1 * s3 - s2 * s2);
+    if((det > -1.0e-3f) && (det < 1.0e-3f)) { return 0; }
+
+    c0 = (t0 * (s2 * s4 - s3 * s3)
+        - s1 * (t1 * s4 - s3 * t2)
+        + s2 * (t1 * s3 - s2 * t2)) / det;
+    c1 = (s0 * (t1 * s4 - s3 * t2)
+        - t0 * (s1 * s4 - s3 * s2)
+        + s2 * (s1 * t2 - t1 * s2)) / det;
+    c2 = (s0 * (s2 * t2 - t1 * s3)
+        - s1 * (s1 * t2 - t1 * s2)
+        + t0 * (s1 * s3 - s2 * s2)) / det;
+
+    /* 残差: 逐行算回去, 均方根 x10 */
+    {
+        float acc = 0.0f;
+        for(y = y0; y <= y1; y ++)
+        {
+            uint8 src = track_mid_src[y];
+            float uf, pred, e;
+
+            if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { continue; }
+            if(0 == track_edge_valid[y]) { continue; }
+            uf   = (float)(y - la);
+            pred = c0 + c1 * uf + c2 * uf * uf;
+            e    = (float)track_mid_fixed[y] - pred;
+            acc += e * e;
+        }
+        rms = sqrtf(acc / (float)n) * 10.0f;
+        if(rms > 255.0f) { rms = 255.0f; }
+        track_fit_rms = (uint8)(rms + 0.5f);
+    }
+
+    if(track_fit_rms > TRACK_FIT_RMS_MAX) { return 0; }
+
+    {
+        float dv = c0 - (float)(TRACK_W / 2);
+        float sp = (float)TRACK_FIT_TREND_SPAN;
+        float tr = -(c1 * sp + c2 * sp * sp);      /* 与旧 trend 同号: x(la) - x(la+SPAN) */
+
+        track_fit_dev   = (int16)((dv >= 0.0f) ? (dv + 0.5f) : (dv - 0.5f));
+        track_fit_trend = (int16)((tr >= 0.0f) ? (tr + 0.5f) : (tr - 0.5f));
+    }
+    track_fit_curv  = (int16)(c2 * 2000.0f);
+    if(track_fit_curv >  TRACK_FIT_CURV_MAX) { track_fit_curv =  TRACK_FIT_CURV_MAX; }
+    if(track_fit_curv < -TRACK_FIT_CURV_MAX) { track_fit_curv = -TRACK_FIT_CURV_MAX; }
+
+    track_fit_ok = 1;
+    return 1;
+}
+
+void track_fit_set_enable (uint8 en) { track_fit_en = (0 == en) ? 0 : 1; track_fit_ok = 0; }
+uint8 track_fit_get_enable (void)    { return track_fit_en; }
+
 static void track_deviation (void)
 {
     int16 la = (int16)track_lookahead_row;
@@ -1564,6 +1679,7 @@ static void track_deviation (void)
 
     (void)near_hw;
     track_debug_la_src = TRACK_MID_INVALID;     // V5.4.2: 每帧先清, 避免无效帧显示上一帧的旧来源
+    track_fit_ok = 0;                          // 2026-12-08: 同上, 本帧没跑拟合就别留上一帧的状态
     track_frame_stamp_ms = now;
 
     if(la < TRACK_ROI_TOP)        { la = TRACK_ROI_TOP; }
@@ -1584,6 +1700,12 @@ static void track_deviation (void)
         track_debug_la_src = la_src;
         dev = far_mid - (TRACK_W / 2);
         trend = far_mid - near_mid;
+        /* 2026-12-08: 拟合优先. 只用本帧同一批实测行, 不合格(行数/残差)就保持上面的两点法. */
+        if(track_fit_scan(la))
+        {
+            dev   = track_fit_dev;
+            trend = track_fit_trend;
+        }
         if(hw < 1) { hw = 1; }
         norm = dev * 100 / hw;
         if(norm >  100) { norm =  100; }

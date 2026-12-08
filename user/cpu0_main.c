@@ -326,9 +326,8 @@ int core0_main(void)
                        (int)control_get_ratio_slew_milli(), (int)control_get_steer_sign(),
                        (int)control_get_speed_limit(), (unsigned)control_get_speed_filter(),
                        (unsigned)control_log_count());
-                printf("LA=%u auto=%u limit=%u dt=%lu vision_us=%lu max=%lu backlog=%lu\r\n",
+                printf("LA=%u limit=%u dt=%lu vision_us=%lu max=%lu backlog=%lu\r\n",
                        (unsigned)track_lookahead_row,
-                       (unsigned)control_get_auto_lookahead(),
                        (unsigned)control_get_limit_reason(),
                        (unsigned long)control_get_frame_dt_ms(),
                        (unsigned long)vision_track_us, (unsigned long)vision_track_us_max,
@@ -352,16 +351,6 @@ int core0_main(void)
                 control_adjust_lookahead(1);
                 printf("LA=%u manual\r\n", (unsigned)track_lookahead_row);
             }
-            else if(ch == '!')
-            {
-                control_toggle_auto_lookahead();
-                printf("autoLA=%u (RUN ignored)\r\n", (unsigned)control_get_auto_lookahead());
-            }
-            else if(ch == '6')
-            {
-                control_toggle_speed_lookahead();
-                printf("speedLA=%u (RUN ignored)\r\n", (unsigned)control_get_speed_lookahead());
-            }
             else if(ch == '>')
             {
                 control_adjust_curv_ff(+1);
@@ -378,17 +367,6 @@ int core0_main(void)
                 printf("extended=%u limit=%d base=%d (calibration required)\r\n",
                        (unsigned)control_get_extended_speed(), (int)control_get_speed_limit(),
                        (int)control_get_base_cmd());
-            }
-            else if(ch == '8')
-            {
-                control_toggle_ff_lut();
-                printf("ff_lut=%u (default table, calibrate both wheels)\r\n",
-                       (unsigned)control_get_ff_lut());
-            }
-            else if(ch == '9')
-            {
-                control_toggle_speed_planner();
-                printf("curv_link=%u (limit+LA+ff)\r\n", (unsigned)control_get_speed_planner());
             }
             else if(ch == '#')
             {
@@ -506,6 +484,14 @@ int core0_main(void)
             {
                 control_adjust_dev_rate_t(+1);
                 printf("dev_rate T=%d/1000 (zeta ~= T*5.34/2)\r\n", (int)control_get_dev_rate_t_x1000());
+            }
+            else if(ch == '&')                                  // 2026-12-08: 中线拟合开关
+            {
+                track_fit_set_enable((uint8)(0 == track_fit_get_enable()));
+                printf("fit=%u rows=%u rms=%u dev=%d trend=%d curv=%d\r\n",
+                       (unsigned)track_fit_get_enable(), (unsigned)track_fit_rows,
+                       (unsigned)track_fit_rms, (int)track_fit_dev,
+                       (int)track_fit_trend, (int)track_fit_curv);
             }
             else if(ch == ',')
             {
