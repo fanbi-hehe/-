@@ -109,16 +109,6 @@
  * 56% 的帧连宽度模型都没成立(w_fit=0), 那批 |dev| 中位 41 px、|turn| 94.
  * 所以这时只把由 dev 派生的两项 (P 与 D) 乘这个系数, trend 不乘 (它来自拟合, 用真实行).
  * `(` / `)` 每次 -/+ 0.05; 1.00 = 原行为. */
-/* ---- 2026-12-08 23:20: 环岛转向偏置的总闸 -------------------------------
- * 元素层本身(V5.14 那条路)不干扰正常循迹: element.c 里非环岛一律 steer_bias=0、
- * hold_valid=0、RING 100% / CROSS 95%.
- * 真正干扰的是 element_ref 自己的环岛八态: 2026-12-08 23:10:31~23:10:55 连续 24 s
- * (241 帧) phase 全部非 0, miss_right 中位 85 / p90 90 (右侧整片丢线), w_fit=0 占 51%
- * —— 急弯里内侧边线出画就把"参考实现"点着了. 其中 ENTRY 相位给 steer_bias = ±100,
- * 直接加在 target_ratio 上(相当于 dev 60 px 的 P 项) -> 这就是"拐得那么狠".
- * 所以: 元素层照跑(速度/phase 遥测都在), 只把这个偏置挡在转向之外.
- * 那条线把入口判据收紧后再设 1; 要测真环岛也得先设 1. */
-#define CTRL_ELEMENT_BIAS_EN    (0)
 #define CTRL_LA2_GAIN_DEFAULT   (1.00f)   /* 2026-12-08 21:36 实测: 0.70 过不了弯 ——
                                           * la_src=2 的 |turn| 从 76 掉到 52, |dev| 从 33 涨到 40,
                                           * |dev|>40 占比 19% -> 35%. 差速量本来就与 base 无关
@@ -129,22 +119,6 @@
 #define CTRL_LA2_GAIN_STEP      (0.05f)
 
 #define CTRL_DEV_RATE_ENABLE    (1)
-/* [V5.33] 环岛窗口内改用 13:07 那版转向律(纯 P + 后方 trend, 不加 D 项).
- * 为什么: 环岛的阶段偏置(入环 100/环内 0/EXIT1 100/EXIT2 50 milli)、出环帧数、
- *   补线偏移都是在"没有 D 项 + trend 看后方 + base 12.6~17.1"那套下标定的;
- *   新基础环的 D 项在入环那一下能多给 30~60 milli(dev 被 120 px/s 限幅),
- *   等于把 AB 实测调好的偏置又加了一档. 想用新律试环岛就把它改 0. */
-#define CTRL_RING_LEGACY_STEER  (1)
-/* [V5.34] 环岛窗口内的总转向封顶(ratio). 出环时 base 线的 dev 是单边补出来的,
- * `la_src=2`+`w_fit=0` 时完全不可信: 2026-12-08 22:26 那次 dev 顶到 +93,
- * P 项自己给 186 milli, 再叠 EXIT2 的 +50 就冲到 292 milli(接近 0.30 满舵) -> 车飘。
- * 出环实际只需要 ~0.15, 封到 0.20 不影响拐出去。 */
-#define CTRL_RING_TURN_CAP      (0.20f)
-/* [V5.37] 环岛窗口刚结束、视野还是 LOST 时的宽限(ms)。
- * 2026-12-08 22:54 右环: RECOVERY 清窗口后画面仍是整片白(path=LOST)、元素不 active,
- * LOST 分支按"停车"处理 -> base 150->0、轮速 ->0, 车停在出口。
- * 宽限期内按"元素窗口内 LOST"走: 转向保持 + base_cmd x 60%。 */
-#define CTRL_RING_LOST_GRACE_MS (1200U)
 #define CTRL_DEV_RATE_T         (0.25f)   /* 2026-12-08 晚: 试过 0.40, 变差 —— 同一 fit 设置下
                                            * mean|dturn| 6.6->11.6, |dturn|>=30 占比 3.4%->10.3%,
                                            * 掉线踢腿峰值 70->96, 而 dev 没变好. 超前项在放大速率噪声,
@@ -167,9 +141,7 @@
                                           * 参考 20 后 22/24/26 档都回到 0.0378 */
 #define CTRL_GAIN_SCALE_MIN     (0.65f)     /* 增益最多降到 65% */
 #define CTRL_TREND_KP_DEFAULT   (0.0008f)
-#define CTRL_TREND_FF_DEFAULT   (0.0006f)   /* 2026-12-08 23:10: 试过 Kt 0.0010 / Kff 0.0008
-                                             * (+29%, 想要弯再提前打一点) -> 实车不要, 已改回原值.
-                                             * 结论: 加 trend 增益会把弯里的东西一起放大, 不是干净的提前. */
+#define CTRL_TREND_FF_DEFAULT   (0.0006f)
 #define CTRL_FILTER_ALPHA       (0.50f)   // V5.4.6 回退到已验证值: 11-29 日志反算 0.0023*dev+(kt+kff)*trend 与 ratio_raw 相关 0.999,
 #define CTRL_TURN_RATIO_MAX     (0.30f)
 #define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
@@ -219,12 +191,6 @@
 
 #define CTRL_BASE_DEFAULT       (14)
 #define CTRL_BASE_MAX           (120)
-/* 2026-12-08: 慢启动. 电机最开始那一下响应不好(一顿/一轮先动), 原来 0->24 只要 0.24 s,
- * 等于一步到位. 现在起步 CTRL_SOFT_START_MS 内把 base 按时间线性放开:
- *     base_cap = base_target * t / CTRL_SOFT_START_MS
- * 1 s 从 0 到 24 就是 0.48/帧 —— 比 CTRL_RAMP(2/帧) 慢 4 倍, 由它主导.
- * 设 0 就关掉慢启动, 回到 2/帧. */
-#define CTRL_SOFT_START_MS      (1000U)
 #define CTRL_RAMP               (2.0f)
 #define CTRL_WHITEOUT_MIN_SCALE (0.70f)
 #define CTRL_WHITEOUT_FOLLOW_SCALE (0.70f)
