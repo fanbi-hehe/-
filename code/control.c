@@ -940,10 +940,12 @@ void control_vision_update (void)
             }
             /* V5.15: 元素层转向偏置(环岛八态). 我们的机位补线只能把 dev 拉到 -20 左右,
                按 Kd 折成 ratio 只有 0.05, 车直着冲出环岛口 -> 环岛阶段直接加偏置。 */
+#if (CTRL_ELEMENT_BIAS_EN > 0)
             if(0 != element_guidance.steer_bias)
             {
                 target_ratio += ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
             }
+#endif
             /* [V5.34] 环岛窗口内总转向封顶: 出环时 dev 是单边补出来的, P 项+偏置能顶到满舵. */
             if(0 != ctrl_ring_window())
             {
