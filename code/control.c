@@ -1,5 +1,6 @@
 #include "code/control.h"
 #include "code/element.h"
+#include "code/element_ref.h"   /* [V5.34] 环岛接管门槛要用 EREF_RING_ENTRY */
 #include <math.h>
 
 static volatile uint8 ctrl_state = CTRL_IDLE;
@@ -25,6 +26,20 @@ static uint32 ctrl_frame_dt_ms = 20;
 static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: 曲率前馈增益(0=关)
 static float ctrl_curv_abs_f      = 0.0f;      // V5.9.3: 滤波后的 |d2| (单帧尖峰被摊平)
 extern uint8 element_ref_ring_candidate (void);   /* [V5.31] 环岛候选(锁上之前 10 帧)也要降速 */
+extern uint8 element_ref_ring_phase (void);       /* [V5.34] 八态相位; 接管门槛抬到 ENTRY */
+
+/* [V5.34] 环岛窗口 = **已经到 ENTRY 及以后**的环岛(不再把候选/CONFIRM/APPROACH 算进来).
+ *   2026-12-08 22:24 那次: 3 个假锁定都死在 APPROACH, 却已经在拿 70% 速度和"关 D"的
+ *   转向律 -> 弯里发飘。抬到 ENTRY 以后, 假锁定跑满 APPROACH 被清掉也不付任何代价。
+ *   窗口内: 速度锁 18x相位系数 + 13:07 那版转向律 + 总转向封顶；窗口外一切照新基础环. */
+static uint8 ctrl_ring_window (void)
+{
+    if((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type))
+    {
+        return (uint8)((element_ref_ring_phase() >= (uint8)EREF_RING_ENTRY) ? 1U : 0U);
+    }
+    return 0U;
+}
 
 
 // V5.9.3: |d2| 一阶滤波. 实测 |d2| 中位 8、p90 20、max 80 —— 直接拿单帧值算限速,
@@ -47,6 +62,9 @@ static void ctrl_curv_abs_update (uint32 dt_ms)
 static uint8 ctrl_extended_speed = CTRL_EXTENDED_SPEED_DEFAULT;
 static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
+static float ctrl_trend_lag_f = 0.0f;   // [V5.33] 老定义 trend 的同类滤波(环岛窗口用)
+static uint32 ctrl_ring_exit_ms = 0;    // [V5.37] 环岛窗口 1->0 的时刻(LOST 宽限用)
+static uint8  ctrl_ring_win_last = 0;   // [V5.37] 上一帧的环岛窗口状态
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
 static float ctrl_dev_kp_ref = CTRL_DEV_KP_DEFAULT;   // V5.4.6: 用户调的绑定参数(在 REF_ROW 上)
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
@@ -421,6 +439,7 @@ static void ctrl_reset_motion (void)
     ctrl_frame_dt_ms = 20;
     ctrl_dev_f = 0.0f;
     ctrl_trend_f = 0.0f;
+    ctrl_trend_lag_f = 0.0f;
     ctrl_turn_ratio = 0.0f;
     ctrl_hold_ratio = 0.0f;
     ctrl_target_l_f = 0.0f;
@@ -754,7 +773,15 @@ static float ctrl_sched_cap (void)
 
     if(0 != element_guidance.active)
     {
-        return (float)CTRL_SCHED_BASE_ELEMENT;
+        /* [V5.36] 只有**真的在接管**的元素才把 base 压到 18:
+         *   - 十字窗口(V5.14 的 CROSS)
+         *   - 环岛窗口(ref 八态, 已经到 ENTRY; 那时 base 由环岛锁速直接给, 这条 cap 基本不生效)
+         * V5.14 自己那个"几何失效 -> 判 RING"的旁观窗口(FUSE=0 后不点火八态)不再压速度,
+         * 让它跟着 d2 调度走。2026-12-08 22:24 那批帧里它占了 63.5% 的运行时间。 */
+        if((ELEMENT_TYPE_CROSS == element_guidance.type) || (0 != ctrl_ring_window()))
+        {
+            return (float)CTRL_SCHED_BASE_ELEMENT;
+        }
     }
 
     /* 2026-12-08: 曲率算不出来时不再当直道.
@@ -839,6 +866,9 @@ void control_vision_update (void)
         ctrl_turn_ratio = 0.0f;
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
+        ctrl_trend_lag_f = 0.0f;
+        ctrl_ring_exit_ms = 0;
+        ctrl_ring_win_last = 0;
         ctrl_dev_rate_reset();
         ctrl_element_active_last = 0;
         ctrl_element_hold_last   = 0;
@@ -847,6 +877,13 @@ void control_vision_update (void)
 
     /* 2026-12-08: 速率估计每帧都跑(不管 path_state), 保证 `4` 打开时速率已经收敛;
      * 转向使用只在 NORMAL/RECOVERY/WHITEOUT 分支里做. */
+    if(0 != track_white_straight)
+    {
+        /* 2026-12-08: 全白直行期间把微分项清掉. 否则 dev 从 -40 被拉回 0 的过程
+         * 会被当成 300 px/s 的运动, 打出 ~50 milli 的假踢腿, 正好把"直行"破坏掉. */
+        ctrl_dev_rate_reset();
+        dev_sample = 0;
+    }
     ctrl_dev_rate_update(dev_sample, dt_ms);
     /* 2026-12-08: 速率项自身再低通一次 (α=0.5, τ≈29 ms). 实测直道上 |D| 有 15.4 milli,
      * 和 |P| 14.6 一个量级, 里面基本都是速率估计的噪声; 低通一半, 相位代价约 0.2 rad @0.85 Hz.
@@ -875,21 +912,45 @@ void control_vision_update (void)
         case TRACK_PATH_WHITEOUT_FOLLOW:
             ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
+            ctrl_trend_lag_f += filter_alpha * ((float)track_trend_lag - ctrl_trend_lag_f);
             /* 2026-12-08: + dev_rate_term = Kd*T*d(dev)/dt —— 补掉这根环上唯一的阻尼.
              * 符号与 Kd 同向: P 是负反馈(dev 正 -> 往正打), 速率项在 dev 继续变大时多打一点,
              * 相当于提前收手, 这是超前, 不是正反馈. */
             /* 2026-12-08: la_src != 1 (单边补线/无效) 时, dev 里混着补线误差,
              * P 与 D 两项一起降权; trend 来自拟合(用真实行), 不降. */
             dev_gain = (1U == (uint8)track_debug_la_src) ? 1.0f : ctrl_la2_gain;
-            target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
-                            ctrl_trend_kp * ctrl_trend_f +
-                            ctrl_trend_ff * (float)track_trend +
-                            ctrl_curv_ff_term()) * ctrl_steer_sign;
+#if CTRL_RING_LEGACY_STEER
+            if(0 != ctrl_ring_window())
+            {
+                /* [V5.33] 移植 13:07 那版(V5.24 环岛)的转向律:
+                 *   ratio = Kd*dev + Kt*trend_lag + Kff*trend_lag  (无 D 项, trend 看后方)
+                 * 环岛阶段偏置与出环帧数就是按这套标定的; la2 增益默认 1.0, 不改变结果. */
+                target_ratio = ((ctrl_dev_kp * ctrl_dev_f) * dev_gain +
+                                ctrl_trend_kp * ctrl_trend_lag_f +
+                                ctrl_trend_ff * (float)track_trend_lag +
+                                ctrl_curv_ff_term()) * ctrl_steer_sign;
+            }
+            else
+#endif
+            {
+                target_ratio = ((ctrl_dev_kp * ctrl_dev_f + dev_rate_term) * dev_gain +
+                                ctrl_trend_kp * ctrl_trend_f +
+                                ctrl_trend_ff * (float)track_trend +
+                                ctrl_curv_ff_term()) * ctrl_steer_sign;
+            }
             /* V5.15: 元素层转向偏置(环岛八态). 我们的机位补线只能把 dev 拉到 -20 左右,
                按 Kd 折成 ratio 只有 0.05, 车直着冲出环岛口 -> 环岛阶段直接加偏置。 */
+#if (CTRL_ELEMENT_BIAS_EN > 0)
             if(0 != element_guidance.steer_bias)
             {
                 target_ratio += ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
+            }
+#endif
+            /* [V5.34] 环岛窗口内总转向封顶: 出环时 dev 是单边补出来的, P 项+偏置能顶到满舵. */
+            if(0 != ctrl_ring_window())
+            {
+                target_ratio = ctrl_clampf(target_ratio,
+                                           -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
             }
             ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);
@@ -929,15 +990,31 @@ void control_vision_update (void)
             // 十字里本来就没有中线可用, 所以这里按 HOLD 语义继续走: 转向保持进入元素时的值,
             // 速度降到 CTRL_ELEMENT_LOST_SCALE(60%), 盲走时长由元素层 2500 ms 上限兜住。
             // 元素窗口外仍然是原来的"刹车停车", 不会变成任何情况都盲走。
-            if(element_guidance.active)
+            /* [V5.37] "刚掉线"的判定: 元素窗口内, 或环岛窗口刚结束的宽限期内。
+             * 宽限的必要性: 环岛出口是一整片白, RECOVERY 清窗口时视野往往还是 LOST,
+             * 这时如果按"元素窗口外"处理就是 base=0 -> 车停在出口(2026-12-08 22:54 右环)。 */
+            if((0 != element_guidance.active) ||
+               ((0 != ctrl_ring_exit_ms) &&
+                ((now - ctrl_ring_exit_ms) < (uint32)CTRL_RING_LOST_GRACE_MS)))
             {
-                if(0 == ctrl_element_active_last)
+                /* [V5.37] 采样时刻从"元素激活那帧"改成"刚进入 LOST 那一帧":
+                 * 原来取的是 ENTRY 时的转向(到出环已经是 5 s 前的旧值, 实测约 -50),
+                 * 加 EXIT2 的 +50 正好 0 -> 出环没有拐弯信号。 */
+                if((0 == ctrl_element_active_last) ||
+                   (TRACK_PATH_LOST != ctrl_last_path_state))
                 {
                     ctrl_element_hold_ratio = ctrl_turn_ratio;
                 }
                 ctrl_ratio_limited(ctrl_element_hold_ratio
                     + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
-                ctrl_base_f = (float)ctrl_base_cmd;     // 不在这里缩; 下面的元素块按 LOST 系数缩
+                if(0 != element_guidance.active)
+                {
+                    ctrl_base_f = (float)ctrl_base_cmd;  // 下面的元素块按 LOST 系数缩
+                }
+                else
+                {
+                    ctrl_base_f = (float)ctrl_base_cmd * CTRL_ELEMENT_LOST_SCALE;
+                }
                 ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
                 break;
             }
@@ -949,6 +1026,7 @@ void control_vision_update (void)
             ctrl_hold_ratio = 0.0f;
             ctrl_dev_f = 0.0f;
             ctrl_trend_f = 0.0f;
+            ctrl_trend_lag_f = 0.0f;
             break;
     }
 
@@ -989,8 +1067,7 @@ void control_vision_update (void)
        跟着用户的阶段速度走会出现: base24 时入环 16.8(+33%)、环内 18(+18%) -> 出环拐多拐少、
        左右环时好时坏(19:19 右环 EXIT2 打满、左环 15 帧不拐; 19:52 左环假锁定后跳过整段)。
        现在: 环岛候选/环岛 active 一律 18，LOST 时 10.8，与用户 base 无关。 */
-    if(((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type))
-       || (0U != element_ref_ring_candidate()))
+    if(0 != ctrl_ring_window())        /* [V5.33] 与转向律同一个窗口判据 */
     {
         /* [V5.31] 环岛段速度**恒为 18**：不看用户 base、不乘相位缩放(70/85/95)、候选期就开始降。 */
         float ring_ref = (float)CTRL_SCHED_BASE_RING_REF;
@@ -1029,6 +1106,14 @@ void control_vision_update (void)
     }
 #endif
 
+    /* [V5.37] 记环岛窗口的下降沿, 给 LOST 宽限用 */
+    {
+        uint8 win = ctrl_ring_window();
+
+        if((0 == win) && (0 != ctrl_ring_win_last)) { ctrl_ring_exit_ms = now; }
+        ctrl_ring_win_last = win;
+    }
+
     ctrl_last_path_state = path_state;
 }
 
@@ -1039,6 +1124,7 @@ void control_task (void)
     uint32 now = system_tick_ms;
     float diff;
     float base_target;
+    float ramp_target;
     float ratio_abs;
 
     encoder_update();
@@ -1157,15 +1243,32 @@ void control_task (void)
         ctrl_limit_reason = ctrl_plan_limit_reason;
     }
 
-    if(ctrl_base_out_f < base_target)
+    /* 2026-12-08: 慢启动. 起步 1 s 内把 ramp 的目标按时间线性放开.
+     * 用 ctrl_start_tick(control_start 里记的), 不新增计时器. */
+    ramp_target = base_target;
+#if (CTRL_SOFT_START_MS > 0)
+    if(CTRL_RUN == ctrl_state)
+    {
+        uint32 el = now - ctrl_start_tick;
+
+        if(el < (uint32)CTRL_SOFT_START_MS)
+        {
+            float cap = base_target * (float)el / (float)CTRL_SOFT_START_MS;
+
+            if(ramp_target > cap) { ramp_target = cap; }
+        }
+    }
+#endif
+
+    if(ctrl_base_out_f < ramp_target)
     {
         ctrl_base_out_f += CTRL_RAMP;
-        if(ctrl_base_out_f > base_target) { ctrl_base_out_f = base_target; }
+        if(ctrl_base_out_f > ramp_target) { ctrl_base_out_f = ramp_target; }
     }
-    else if(ctrl_base_out_f > base_target)
+    else if(ctrl_base_out_f > ramp_target)
     {
         ctrl_base_out_f -= CTRL_RAMP;
-        if(ctrl_base_out_f < base_target) { ctrl_base_out_f = base_target; }
+        if(ctrl_base_out_f < ramp_target) { ctrl_base_out_f = ramp_target; }
     }
 
     diff = ctrl_base_out_f * ctrl_turn_ratio;
