@@ -1636,10 +1636,14 @@ static void eref_scan_element (void)
 
 static void eref_element_handle (void)
 {
+    /* [V5.34] 补线从 ENTRY 起才生效（原来 CONFIRM/APPROACH 也在重画中线）。
+       2026-12-08 22:24 那次 3 个假锁定都死在 APPROACH，却已经按环岛逻辑改写了 5 s 的中线,
+       基础循迹跟着一条"想象中的环岛中线"走 —— 这是"每个弯道都怪"的主因, 比降速更严重。
+       状态机照常跑、照样能自然 abort；真环岛的接近段用回基础循迹自己的线。 */
     if(1 == s_rings)
     {
         Ring_State_Update();
-        if(1 == s_rings)
+        if((1 == s_rings) && ((uint8)s_ring_phase >= (uint8)EREF_RING_ENTRY))
         {
             Ring_Rebuild_Fill(1U);
         }
@@ -1647,7 +1651,7 @@ static void eref_element_handle (void)
     else if(2 == s_rings)
     {
         Ring_State_Update();
-        if(2 == s_rings)
+        if((2 == s_rings) && ((uint8)s_ring_phase >= (uint8)EREF_RING_ENTRY))
         {
             Ring_Rebuild_Fill(2U);
         }

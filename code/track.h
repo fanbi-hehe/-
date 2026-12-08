@@ -421,8 +421,12 @@ typedef enum
 extern uint8 track_white_straight;                      // 1 = 本帧按全白直行处理
 
 #define TRACK_TREND_AHEAD       (1)
-#define TRACK_TREND_AHEAD_SPAN  (30)    // 往前看几行(行号减)
-#define TRACK_TREND_AHEAD_MAX   (60)    // |la-30 与 la 的中线差| 超过此值不可信(单边/出画)
+#define TRACK_TREND_AHEAD_SPAN  (30)    // 往前看几行(行号减).
+                                        // 2026-12-08 23:00 试过 40: 现场两帧上 trend 反而变小
+                                        // (30 行 -15 / 40 行 -13), 因为 row 19~29 的中线已经饱和在 82~84,
+                                        // 再往远处看没有新信息. 所以要打得更早得加增益, 不是加跨度.
+#define TRACK_TREND_AHEAD_MAX   (80)    // |远端 与 la 的中线差| 超过此值不可信(单边/出画).
+                                        // 跨度加到 40 行后, 合法差值也变大, 60 -> 80.
 
 #define TRACK_FIT_ENABLE        (1)
 #define TRACK_FIT_UP            (16)     // 前瞻行往上(远处)取几行 (2026-12-08: 20->16, 收窄平均跨度)

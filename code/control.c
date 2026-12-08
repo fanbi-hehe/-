@@ -1,5 +1,6 @@
 #include "code/control.h"
 #include "code/element.h"
+#include "code/element_ref.h"   /* [V5.34] 环岛接管门槛要用 EREF_RING_ENTRY */
 #include <math.h>
 
 static volatile uint8 ctrl_state = CTRL_IDLE;
@@ -25,13 +26,19 @@ static uint32 ctrl_frame_dt_ms = 20;
 static float ctrl_curv_ff_gain = CTRL_CURV_FF_GAIN_DEFAULT;   // V5.8: 曲率前馈增益(0=关)
 static float ctrl_curv_abs_f      = 0.0f;      // V5.9.3: 滤波后的 |d2| (单帧尖峰被摊平)
 extern uint8 element_ref_ring_candidate (void);   /* [V5.31] 环岛候选(锁上之前 10 帧)也要降速 */
+extern uint8 element_ref_ring_phase (void);       /* [V5.34] 八态相位; 接管门槛抬到 ENTRY */
 
-/* [V5.33] 环岛窗口 = 环岛 active 或 已进入候选(锁定前 10 帧).
-   窗口内: 速度锁 18x相位系数 + 转向走 13:07 那版律; 窗口外一切照新基础环. */
+/* [V5.34] 环岛窗口 = **已经到 ENTRY 及以后**的环岛(不再把候选/CONFIRM/APPROACH 算进来).
+ *   2026-12-08 22:24 那次: 3 个假锁定都死在 APPROACH, 却已经在拿 70% 速度和"关 D"的
+ *   转向律 -> 弯里发飘。抬到 ENTRY 以后, 假锁定跑满 APPROACH 被清掉也不付任何代价。
+ *   窗口内: 速度锁 18x相位系数 + 13:07 那版转向律 + 总转向封顶；窗口外一切照新基础环. */
 static uint8 ctrl_ring_window (void)
 {
-    if((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type)) { return 1U; }
-    return (0U != element_ref_ring_candidate()) ? 1U : 0U;
+    if((0 != element_guidance.active) && (ELEMENT_TYPE_RING == element_guidance.type))
+    {
+        return (uint8)((element_ref_ring_phase() >= (uint8)EREF_RING_ENTRY) ? 1U : 0U);
+    }
+    return 0U;
 }
 
 
@@ -764,7 +771,15 @@ static float ctrl_sched_cap (void)
 
     if(0 != element_guidance.active)
     {
-        return (float)CTRL_SCHED_BASE_ELEMENT;
+        /* [V5.36] 只有**真的在接管**的元素才把 base 压到 18:
+         *   - 十字窗口(V5.14 的 CROSS)
+         *   - 环岛窗口(ref 八态, 已经到 ENTRY; 那时 base 由环岛锁速直接给, 这条 cap 基本不生效)
+         * V5.14 自己那个"几何失效 -> 判 RING"的旁观窗口(FUSE=0 后不点火八态)不再压速度,
+         * 让它跟着 d2 调度走。2026-12-08 22:24 那批帧里它占了 63.5% 的运行时间。 */
+        if((ELEMENT_TYPE_CROSS == element_guidance.type) || (0 != ctrl_ring_window()))
+        {
+            return (float)CTRL_SCHED_BASE_ELEMENT;
+        }
     }
 
     /* 2026-12-08: 曲率算不出来时不再当直道.
@@ -924,6 +939,12 @@ void control_vision_update (void)
             if(0 != element_guidance.steer_bias)
             {
                 target_ratio += ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
+            }
+            /* [V5.34] 环岛窗口内总转向封顶: 出环时 dev 是单边补出来的, P 项+偏置能顶到满舵. */
+            if(0 != ctrl_ring_window())
+            {
+                target_ratio = ctrl_clampf(target_ratio,
+                                           -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
             }
             ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);

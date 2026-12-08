@@ -220,10 +220,15 @@ void element_update (uint32 frame_id, uint32 now_ms, uint8 running)
         {
             switch(ref_phase)
             {
+                case EREF_RING_ENTRY:
+                    element_guidance.base_scale = 70;           // 参考实现：入环减速 70%
+                    break;
                 case EREF_RING_CONFIRM:
                 case EREF_RING_APPROACH:
-                case EREF_RING_ENTRY:
-                    element_guidance.base_scale = 70;           // 参考实现：入环三段减速 70%
+                    /* [V5.34] 90% 而不是 70%: 这两个相位在**假锁定**时会跑满 220 帧(4.4 s),
+                     * 2026-12-08 22:24 那次 3 个假窗口各把车按在 12.6 上 5 s。
+                     * 真环岛也只需要"略收一点", 到 ENTRY 才真正减速。 */
+                    element_guidance.base_scale = 90;
                     break;
                 case EREF_RING_RECOVERY:
                     element_guidance.base_scale = 95;

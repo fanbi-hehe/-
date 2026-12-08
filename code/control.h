@@ -125,6 +125,11 @@
  *   新基础环的 D 项在入环那一下能多给 30~60 milli(dev 被 120 px/s 限幅),
  *   等于把 AB 实测调好的偏置又加了一档. 想用新律试环岛就把它改 0. */
 #define CTRL_RING_LEGACY_STEER  (1)
+/* [V5.34] 环岛窗口内的总转向封顶(ratio). 出环时 base 线的 dev 是单边补出来的,
+ * `la_src=2`+`w_fit=0` 时完全不可信: 2026-12-08 22:26 那次 dev 顶到 +93,
+ * P 项自己给 186 milli, 再叠 EXIT2 的 +50 就冲到 292 milli(接近 0.30 满舵) -> 车飘。
+ * 出环实际只需要 ~0.15, 封到 0.20 不影响拐出去。 */
+#define CTRL_RING_TURN_CAP      (0.20f)
 #define CTRL_DEV_RATE_T         (0.25f)   /* 2026-12-08 晚: 试过 0.40, 变差 —— 同一 fit 设置下
                                            * mean|dturn| 6.6->11.6, |dturn|>=30 占比 3.4%->10.3%,
                                            * 掉线踢腿峰值 70->96, 而 dev 没变好. 超前项在放大速率噪声,
@@ -146,8 +151,11 @@
                                           * 稳定点 20.4x0.00189=0.0386, 24x0.00173=0.0415 越界(实车 24 档振幅 10->26 增长);
                                           * 参考 20 后 22/24/26 档都回到 0.0378 */
 #define CTRL_GAIN_SCALE_MIN     (0.65f)     /* 增益最多降到 65% */
-#define CTRL_TREND_KP_DEFAULT   (0.0008f)
-#define CTRL_TREND_FF_DEFAULT   (0.0006f)
+#define CTRL_TREND_KP_DEFAULT   (0.0010f)   /* 2026-12-08 23:00: 0.0008 -> 0.0010.
+                                         * 用户: 弯再提前打一点. 跨度不能再加了(现场两帧上 40 行反而更小),
+                                         * 所以加增益: Kt+Kff 0.0014 -> 0.0018 (+29%), 弯里更早打方向.
+                                         * 现场可用 d/t 每次 ±0.0001 微调. */
+#define CTRL_TREND_FF_DEFAULT   (0.0008f)   /* 0.0006 -> 0.0008 (与 Kt 一起 +29%) */
 #define CTRL_FILTER_ALPHA       (0.50f)   // V5.4.6 回退到已验证值: 11-29 日志反算 0.0023*dev+(kt+kff)*trend 与 ratio_raw 相关 0.999,
 #define CTRL_TURN_RATIO_MAX     (0.30f)
 #define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
