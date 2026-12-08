@@ -562,7 +562,9 @@ void link_wifi_cpu1_task (void)
         link_osc[2]  = (float)control_get_turn_milli();         /* 命令: 实际 ratio x1000 (已过 slew 限幅) */
         link_osc[3]  = (float)control_get_dev_kp_eff_x10000();  /* 当前生效 Kd x10000 (复算 raw 命令用) */
         link_osc[4]  = (float)control_get_trend_kp_x10000();    /* Kt x10000 */
-        link_osc[5]  = (float)control_get_trend_ff_x10000();    /* Kff x10000 */
+        link_osc[5]  = (float)track_fit_curv;                  /* 2026-12-08: 拟合曲率(px/行^2 x1000);
+                                                                 * 原来是 Kff x10000 —— 那是个常量(6), 白占一通道.
+                                                                 * 用它和 ch10(d2) 同帧对比, 标速度调度和曲率前馈的 kc */
         link_osc[6]  = (float)(control_get_base_out() * 10);    /* 速度基准 x10 */
         link_osc[7]  = (float)control_get_speed_l_x10();        /* 实测左轮 x10 */
         link_osc[8]  = (float)control_get_speed_r_x10();        /* 实测右轮 x10; (r-l) 就是航向角速度 */
