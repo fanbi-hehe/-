@@ -405,6 +405,10 @@ typedef enum
 #define TRACK_FIT_MIN_SPAN      (16)     // 参与行必须跨多少行(防止全挤在一侧)
 #define TRACK_FIT_RMS_MAX       (35)     // 残差上限, px x10 (= 3.5 px)
 #define TRACK_FIT_TREND_SPAN    (30)     // trend 的跨行数, 与旧 near = la+30 对齐
+#define TRACK_FIT_SEG_MIN_ROWS  (7U)     // 近/远分段各自的最少行数
+#define TRACK_FIT_SEG_MIN_SPAN  (6)      // 分段最少跨度(行)
+#define TRACK_FIT_S_MIN         (25)     // S 判定: 两段曲率都 >= 这个数才算"真有拐点"(x1000)
+
 #define TRACK_FIT_CURV_MAX      (400)    // |curv| 上限 (px/行^2 x1000)
 
 extern int16  track_fit_dev;                    // 拟合给出的前瞻行偏差(px)
@@ -413,6 +417,10 @@ extern int16  track_fit_curv;                   // 拟合曲率(px/行^2 x1000)
 extern uint8  track_fit_rows;                   // 本帧参与拟合的行数
 extern uint8  track_fit_rms;                    // 本帧拟合残差(px x10)
 extern uint8  track_fit_ok;                     // 1 = 本帧拟合可用
+extern int16  track_fit_curv_near;               // 近段(la+2..la+22)曲率 x1000
+extern int16  track_fit_curv_far;                // 远段(la-16..la-2)曲率 x1000
+extern uint8  track_fit_s;                       // 1 = 两段曲率反号(S 弯/拐点)
+
 void  track_fit_set_enable(uint8 en);           // 串口 `&`
 uint8 track_fit_get_enable(void);
 

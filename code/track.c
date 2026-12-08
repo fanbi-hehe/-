@@ -40,6 +40,9 @@ int16  track_fit_curv  = 0;
 uint8  track_fit_rows  = 0;
 uint8  track_fit_rms   = 0;
 uint8  track_fit_ok    = 0;
+int16  track_fit_curv_near = 0;
+int16  track_fit_curv_far  = 0;
+uint8  track_fit_s         = 0;
 #if (0 == TRACK_FIT_ENABLE)
 static uint8 track_fit_en = 0;
 #else
@@ -1558,49 +1561,47 @@ static uint8 track_sample_whiteout_edge (int16 near, int16 *mid, int16 *mean_y,
 
 /* 2026-12-08: 中线整体拟合. 推导与用途见 track.h TRACK_FIT_* 注释.
  * 只用"这一行真有中线"的行 (边线实测/单边补线), 外推行和元素层画的线不参与. */
-static uint8 track_fit_scan (int16 la)
+/* 2026-12-08: 一段行的最小二乘二次拟合. u = y - la, 只用真实中线行.
+ * 返回 1 = 行数/跨度/残差都合格; *rms10 是残差(px x10). */
+static uint8 track_fit_range (int16 la, int16 y0, int16 y1,
+                              float *c0, float *c1, float *c2,
+                              uint8 *rows, uint8 *rms10,
+                              uint8 min_rows, int16 min_span)
 {
     float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
     float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f;
-    float det, c0, c1, c2;
+    float det;
     float span_lo = 0.0f, span_hi = 0.0f;
-    float rms;
-    int16 y, u;
-    int16 y0 = (int16)(la - TRACK_FIT_UP);
-    int16 y1 = (int16)(la + TRACK_FIT_DOWN);
+    float acc = 0.0f, rms;
+    int16 y;
     uint8 n = 0;
 
-    track_fit_ok = 0;
-    if(0 == track_fit_en) { return 0; }
-    if(y0 < 0)            { y0 = 0; }
-    if(y1 > (TRACK_H - 1)){ y1 = TRACK_H - 1; }
+    *c0 = 0.0f; *c1 = 0.0f; *c2 = 0.0f; *rows = 0; *rms10 = 0;
+    if(y0 < 0)             { y0 = 0; }
+    if(y1 > (TRACK_H - 1)) { y1 = TRACK_H - 1; }
+    if(y1 <= y0)           { return 0; }
 
     for(y = y0; y <= y1; y ++)
     {
         uint8 src = track_mid_src[y];
-        float x;
+        float x, uf, u2;
 
         if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { continue; }
         if(0 == track_edge_valid[y]) { continue; }
-        x = (float)track_mid_fixed[y];
-        u = (int16)(y - la);
-        {
-            float uf = (float)u;
-            float u2 = uf * uf;
-
-            s0 += 1.0f; s1 += uf; s2 += u2; s3 += u2 * uf; s4 += u2 * u2;
-            t0 += x;    t1 += uf * x; t2 += u2 * x;
-            if(0 == n) { span_lo = uf; span_hi = uf; }
-            if(uf < span_lo) { span_lo = uf; }
-            if(uf > span_hi) { span_hi = uf; }
-            n ++;
-        }
+        x  = (float)track_mid_fixed[y];
+        uf = (float)(y - la);
+        u2 = uf * uf;
+        s0 += 1.0f; s1 += uf; s2 += u2; s3 += u2 * uf; s4 += u2 * u2;
+        t0 += x;    t1 += uf * x; t2 += u2 * x;
+        if(0 == n) { span_lo = uf; span_hi = uf; }
+        if(uf < span_lo) { span_lo = uf; }
+        if(uf > span_hi) { span_hi = uf; }
+        n ++;
     }
 
-    track_fit_rows = n;
-    track_fit_rms  = 0;
-    if(n < TRACK_FIT_MIN_ROWS) { return 0; }
-    if((span_hi - span_lo) < (float)TRACK_FIT_MIN_SPAN) { return 0; }
+    *rows = n;
+    if(n < min_rows) { return 0; }
+    if((span_hi - span_lo) < (float)min_span) { return 0; }
 
     /* 3x3 正规方程, Cramer 法则 */
     det = s0 * (s2 * s4 - s3 * s3)
@@ -1608,37 +1609,70 @@ static uint8 track_fit_scan (int16 la)
         + s2 * (s1 * s3 - s2 * s2);
     if((det > -1.0e-3f) && (det < 1.0e-3f)) { return 0; }
 
-    c0 = (t0 * (s2 * s4 - s3 * s3)
-        - s1 * (t1 * s4 - s3 * t2)
-        + s2 * (t1 * s3 - s2 * t2)) / det;
-    c1 = (s0 * (t1 * s4 - s3 * t2)
-        - t0 * (s1 * s4 - s3 * s2)
-        + s2 * (s1 * t2 - t1 * s2)) / det;
-    c2 = (s0 * (s2 * t2 - t1 * s3)
-        - s1 * (s1 * t2 - t1 * s2)
-        + t0 * (s1 * s3 - s2 * s2)) / det;
+    *c0 = (t0 * (s2 * s4 - s3 * s3)
+         - s1 * (t1 * s4 - s3 * t2)
+         + s2 * (t1 * s3 - s2 * t2)) / det;
+    *c1 = (s0 * (t1 * s4 - s3 * t2)
+         - t0 * (s1 * s4 - s3 * s2)
+         + s2 * (s1 * t2 - t1 * s2)) / det;
+    *c2 = (s0 * (s2 * t2 - t1 * s3)
+         - s1 * (s1 * t2 - t1 * s2)
+         + t0 * (s1 * s3 - s2 * s2)) / det;
 
-    /* 残差: 逐行算回去, 均方根 x10 */
+    for(y = y0; y <= y1; y ++)
     {
-        float acc = 0.0f;
-        for(y = y0; y <= y1; y ++)
-        {
-            uint8 src = track_mid_src[y];
-            float uf, pred, e;
+        uint8 src = track_mid_src[y];
+        float uf, pred, e;
 
-            if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { continue; }
-            if(0 == track_edge_valid[y]) { continue; }
-            uf   = (float)(y - la);
-            pred = c0 + c1 * uf + c2 * uf * uf;
-            e    = (float)track_mid_fixed[y] - pred;
-            acc += e * e;
-        }
-        rms = sqrtf(acc / (float)n) * 10.0f;
-        if(rms > 255.0f) { rms = 255.0f; }
-        track_fit_rms = (uint8)(rms + 0.5f);
+        if((TRACK_MID_BOTH_MEASURED != src) && (TRACK_MID_SINGLE_ESTIMATED != src)) { continue; }
+        if(0 == track_edge_valid[y]) { continue; }
+        uf   = (float)(y - la);
+        pred = *c0 + *c1 * uf + *c2 * uf * uf;
+        e    = (float)track_mid_fixed[y] - pred;
+        acc += e * e;
     }
+    rms = sqrtf(acc / (float)n) * 10.0f;
+    if(rms > 255.0f) { rms = 255.0f; }
+    *rms10 = (uint8)(rms + 0.5f);
+    return 1;
+}
 
-    if(track_fit_rms > TRACK_FIT_RMS_MAX) { return 0; }
+static int16 track_fit_clamp_curv (float c2)
+{
+    float v = c2 * 2000.0f;
+
+    if(v >  (float)TRACK_FIT_CURV_MAX) { v =  (float)TRACK_FIT_CURV_MAX; }
+    if(v < -(float)TRACK_FIT_CURV_MAX) { v = -(float)TRACK_FIT_CURV_MAX; }
+    return (int16)((v >= 0.0f) ? (v + 0.5f) : (v - 0.5f));
+}
+
+static uint8 track_fit_scan (int16 la)
+{
+    float c0, c1, c2;
+    float sn0, sn1, sn2, sf0, sf1, sf2;
+    uint8 nfull, rfull, nn, rn, nf, rf;
+    int16 kn, kf;
+    int16 y0 = (int16)(la - TRACK_FIT_UP);
+    int16 y1 = (int16)(la + TRACK_FIT_DOWN);
+
+    track_fit_ok   = 0;
+    track_fit_s    = 0;
+    track_fit_rows = 0;
+    track_fit_rms  = 0;
+    track_fit_curv_near = 0;
+    track_fit_curv_far  = 0;
+    if(0 == track_fit_en) { return 0; }
+
+    if(!track_fit_range(la, y0, y1, &c0, &c1, &c2, &nfull, &rfull,
+                        TRACK_FIT_MIN_ROWS, TRACK_FIT_MIN_SPAN))
+    {
+        track_fit_rows = nfull;
+        track_fit_rms  = rfull;
+        return 0;
+    }
+    track_fit_rows = nfull;
+    track_fit_rms  = rfull;
+    if(rfull > TRACK_FIT_RMS_MAX) { return 0; }
 
     {
         float dv = c0 - (float)(TRACK_W / 2);
@@ -1648,9 +1682,27 @@ static uint8 track_fit_scan (int16 la)
         track_fit_dev   = (int16)((dv >= 0.0f) ? (dv + 0.5f) : (dv - 0.5f));
         track_fit_trend = (int16)((tr >= 0.0f) ? (tr + 0.5f) : (tr - 0.5f));
     }
-    track_fit_curv  = (int16)(c2 * 2000.0f);
-    if(track_fit_curv >  TRACK_FIT_CURV_MAX) { track_fit_curv =  TRACK_FIT_CURV_MAX; }
-    if(track_fit_curv < -TRACK_FIT_CURV_MAX) { track_fit_curv = -TRACK_FIT_CURV_MAX; }
+    track_fit_curv = track_fit_clamp_curv(c2);
+
+    /* 2026-12-08: 两段各二次 —— 近段(马上要进) 与 远段(再往前), 符号相反就是 S 弯.
+     * 一个二次拟合的二阶导是常数, 永远表达不出拐点, 所以 S 只能这么看. */
+    if(track_fit_range(la, (int16)(la + 2), y1, &sn0, &sn1, &sn2, &nn, &rn,
+                       TRACK_FIT_SEG_MIN_ROWS, TRACK_FIT_SEG_MIN_SPAN) &&
+       track_fit_range(la, y0, (int16)(la - 2), &sf0, &sf1, &sf2, &nf, &rf,
+                       TRACK_FIT_SEG_MIN_ROWS, TRACK_FIT_SEG_MIN_SPAN))
+    {
+        kn = track_fit_clamp_curv(sn2);
+        kf = track_fit_clamp_curv(sf2);
+        track_fit_curv_near = kn;
+        track_fit_curv_far  = kf;
+        if(((kn > 0) && (kf < 0)) || ((kn < 0) && (kf > 0)))
+        {
+            int16 an = (int16)((kn >= 0) ? kn : -kn);
+            int16 af = (int16)((kf >= 0) ? kf : -kf);
+
+            if((an >= TRACK_FIT_S_MIN) && (af >= TRACK_FIT_S_MIN)) { track_fit_s = 1; }
+        }
+    }
 
     track_fit_ok = 1;
     return 1;
