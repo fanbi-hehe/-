@@ -26,7 +26,11 @@
  * 注意: 元素层 element_guidance.active 一旦置位(含误触发/卡住), 这一段就固定给 18;
  *       直道上只跑 18 就是元素层卡死的信号, 按 `?` 看 el st. */
 #define CTRL_SCHED_ENABLE           (1)
-#define CTRL_SCHED_BASE_STRAIGHT    (24)   /* 2026-12-08 晚: 20 -> 24.
+#define CTRL_SCHED_BASE_STRAIGHT    (28)   /* 2026-12-08 22:00: 24 -> 28 (第一次真提速).
+                                            * 21:27 那趟 base_cmd 设到 28, 但 base_out 有 40~43% 的帧
+                                            * 还是 24.0、一帧没超过 24 —— 上限把 28 吃掉了, 等于没试.
+                                            * 判据: 看干净直道的 |dev| p90 和 |dturn|>=30 占比有没有变差.
+                                            *
                                             * [V5.32] 当初 24->20 是因为"环岛接近段也跑这个速度, 24 时环岛锁点/入口判据会漂";
                                             * 现在 ELEMENT_ENABLE=0, 环岛层整层不跑(候选/锁定都不存在), 这个顾虑不成立;
                                             * 元素层重新打开时环岛段由 CTRL_SCHED_BASE_RING_REF(18) 兜住, 与本项无关. */
@@ -86,7 +90,10 @@
 #define CTRL_LA2_GAIN_STEP      (0.05f)
 
 #define CTRL_DEV_RATE_ENABLE    (1)
-#define CTRL_DEV_RATE_T         (0.25f)
+#define CTRL_DEV_RATE_T         (0.25f)   /* 2026-12-08 晚: 试过 0.40, 变差 —— 同一 fit 设置下
+                                           * mean|dturn| 6.6->11.6, |dturn|>=30 占比 3.4%->10.3%,
+                                           * 掉线踢腿峰值 70->96, 而 dev 没变好. 超前项在放大速率噪声,
+                                           * 所以回到 0.25 (实测这一档最干净). */
 #define CTRL_DEV_RATE_T_MIN     (0.00f)
 #define CTRL_DEV_RATE_T_MAX     (0.60f)
 #define CTRL_DEV_RATE_T_STEP    (0.05f)
