@@ -55,6 +55,35 @@
 #define CTRL_DEV_KP_DEFAULT     (0.0020f)   /* 2026-12-04 实测: 0.0025 在 base20 直道等幅摆(-35px), 0.0020 立刻收敛 */
 #define CTRL_DEV_KP_REF_ROW     (59U)       // V5.4.6: Kd 的标定行. 59 是 28 cm 机位下与 11-28 的 40 行等价的预瞄点
 #define CTRL_DEV_KP_REF_MM      (403.0f)    // REF_ROW 到车头的距离(mm), 来自实测行->距离表
+
+/* ---- 2026-12-08: dev 速率(真微分)项 --------------------------------------
+ * 基础环原来只有"位置 P": ratio = Kd*dev + (Kt+Kff)*trend, 一个微分项都没有。
+ * 按 osc CSV 做闭环辨识 (tools/osc_loop_id.py): 包络衰减率 ~0 1/s, 阻尼比 0.005,
+ * 也就是闭环极点被贴在虚轴上 —— 出弯被激一下, 就以 0.75~0.89 Hz 一直摆下去,
+ * 振幅 +-14 px 不收敛 (22.5~27.4 s 那段 5 s 里峰峰值一点没降)。
+ * 转折: trend 与 dev 的相位差只有 -8 deg(同相), 所以 Kt+Kff 那 0.0014 只是又一份
+ * 比例增益, 不是阻尼 —— 这就是"调 Kd 怎么调都画龙"的原因: P 只能挪 f0, 改不了阻尼
+ * (0.0025 -> 0.0020 之所以"有效", 是把 f0 从 1.1 Hz 挪到 0.85 Hz, 不是把摆压住了)。
+ *
+ * 差速车的横向对象是二阶(转向量 -> 横向加速度), 所以补一个超前项:
+ *     ratio = Kd*dev + Kd*T*dev_rate + (Kt*trend + Kff*trend) + curv_ff
+ * T = 超前时间(s), 与车速无关(和 Kd 一起绑定, 随速衰减同时作用).
+ * 二阶系统 zeta = T*omega_n/2, 实测 omega_n = 2*pi*0.85 = 5.34 rad/s:
+ *     T = 0.15 -> zeta 0.40     T = 0.25 -> 0.67     T = 0.35 -> 0.93
+ * 默认 0.25。`4` 开关, `{`/`}` 每次 -/+ 0.05 s。
+ *
+ * dev_rate 用 alpha-beta 跟踪器从原始 dev 估, 不再"二次滤波再差分"(两级滤波相位对不上):
+ *     pos += rate*dt;  err = dev - pos;  pos += A*err;  rate += B*err/dt
+ * A=0.55 / B=0.16 (临界阻尼附近). 噪声折算到速率约 10 px/s, 乘 Kd*T 是 5 个千分,
+ * 相对直道 |turn|=28 是 18%, 且在 slew 限幅(0.07/20ms)内, 不会打轮。 */
+#define CTRL_DEV_RATE_ENABLE    (1)
+#define CTRL_DEV_RATE_T         (0.25f)
+#define CTRL_DEV_RATE_T_MIN     (0.00f)
+#define CTRL_DEV_RATE_T_MAX     (0.60f)
+#define CTRL_DEV_RATE_T_STEP    (0.05f)
+#define CTRL_DEV_RATE_MAX       (250.0f)   /* px/s: 微分输入限幅, 防 la_src 切换的 dev 台阶打飞 */
+#define CTRL_DEV_TRK_A          (0.55f)
+#define CTRL_DEV_TRK_B          (0.16f)
 /* 随速增益衰减 (2026-12-04): 差速量 = base x ratio, 所以航向环增益正比于车速.
  * base 低于参考值不降(低速保持原来的灵敏), 高于参考值按 参考/实际 衰减,
  * 最多降到 CTRL_GAIN_SCALE_MIN. 实测边界: base20 稳, base22 起振, base24 等幅, base26 出线. */
@@ -224,6 +253,12 @@ int16 control_get_dev_kp_eff_x10000(void);    // 当前前瞻行上实际生效的 Kd
 int16 control_get_trend_kp_x10000(void);
 int16 control_get_trend_ff_x10000(void);
 int16 control_get_ratio_slew_milli(void);
+void  control_toggle_dev_rate(void);          /* 2026-12-08: `4` dev 速率项开关 */
+uint8 control_get_dev_rate_en(void);
+void  control_adjust_dev_rate_t(int16 dir);   /* `{` / `}` */
+int16 control_get_dev_rate_t_x1000(void);
+int16 control_get_dev_rate(void);             /* px/s, 跟踪器输出(示波器 ch9) */
+int16 control_get_dev_rate_term_milli(void);  /* 速率项折算成的 ratio 千分 */
 
 void  control_cycle_speed_filter(void);
 uint8 control_get_speed_filter(void);

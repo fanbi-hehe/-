@@ -185,6 +185,13 @@ static ctrl_log_struct ctrl_log[CTRL_LOG_SIZE];
 static uint16 ctrl_log_index = 0;
 static uint16 ctrl_log_total = 0;
 static int16  ctrl_ratio_raw_milli = 0;   // V5.4.2: 限幅前目标比例
+static uint8  ctrl_dev_rate_en   = CTRL_DEV_RATE_ENABLE;  // 2026-12-08: dev 速率项
+static float  ctrl_dev_rate_t    = CTRL_DEV_RATE_T;       // 超前时间 s
+static float  ctrl_dev_trk_pos   = 0.0f;                  // alpha-beta 位置估计
+static float  ctrl_dev_trk_rate  = 0.0f;                  // alpha-beta 速率估计 px/s
+static uint8  ctrl_dev_trk_vld   = 0;                     // 0 = 跟踪器还没吃到第一帧
+static int16  ctrl_dev_rate_out  = 0;
+static int16  ctrl_dev_rate_milli = 0;                    // 速率项折算成 ratio 千分(调试)
 
 static float ctrl_absf (float v)
 {
@@ -717,6 +724,41 @@ static void ctrl_dev_kp_bind (void)
     ctrl_dev_kp = ctrl_dev_kp_ref * (CTRL_DEV_KP_REF_MM / dist) * ctrl_gain_speed_scale();
 }
 
+/* 2026-12-08: dev 速率估计 (alpha-beta). 推导见 control.h CTRL_DEV_RATE_* 注释.
+ * 输出 ctrl_dev_rate_out (px/s), 供 Kd*T 超前项使用. */
+static void ctrl_dev_rate_update (int16 dev, uint32 dt_ms)
+{
+    float dt = (float)dt_ms / 1000.0f;
+    float err;
+
+    if(dt < 0.001f) { dt = 0.001f; }
+    /* 首帧(发车/复位后)直接对齐位置, 速率保持 0: 否则 dev 从 0 跳到第一帧的值
+     * 会被当成一次阶跃, 微分项在起步第一帧甩出 100+ px/s -> 发车又拐。 */
+    if(0 == ctrl_dev_trk_vld)
+    {
+        ctrl_dev_trk_pos  = (float)dev;
+        ctrl_dev_trk_rate = 0.0f;
+        ctrl_dev_rate_out = 0;
+        ctrl_dev_trk_vld  = 1;
+        return;
+    }
+    ctrl_dev_trk_pos += ctrl_dev_trk_rate * dt;
+    err = (float)dev - ctrl_dev_trk_pos;
+    ctrl_dev_trk_pos  += CTRL_DEV_TRK_A * err;
+    ctrl_dev_trk_rate += CTRL_DEV_TRK_B * err / dt;
+    if(ctrl_dev_trk_rate >  CTRL_DEV_RATE_MAX) { ctrl_dev_trk_rate =  CTRL_DEV_RATE_MAX; }
+    if(ctrl_dev_trk_rate < -CTRL_DEV_RATE_MAX) { ctrl_dev_trk_rate = -CTRL_DEV_RATE_MAX; }
+    ctrl_dev_rate_out = ctrl_round_i16(ctrl_dev_trk_rate);
+}
+
+static void ctrl_dev_rate_reset (void)
+{
+    ctrl_dev_trk_vld  = 0;
+    ctrl_dev_trk_pos  = 0.0f;
+    ctrl_dev_trk_rate = 0.0f;
+    ctrl_dev_rate_out = 0;
+}
+
 static float ctrl_ratio_limited (float target, uint32 dt_ms)
 {
     float delta;
@@ -941,6 +983,7 @@ void control_vision_update (void)
 {
     float target_ratio;
     float filter_alpha;
+    float dev_rate_term;
     uint32 now = system_tick_ms;
     uint32 dt_ms;
     uint8 path_state = track_path_state;
@@ -978,10 +1021,18 @@ void control_vision_update (void)
         ctrl_turn_ratio = 0.0f;
         ctrl_dev_f = 0.0f;
         ctrl_trend_f = 0.0f;
+        ctrl_dev_rate_reset();
         ctrl_element_active_last = 0;
         ctrl_element_hold_last   = 0;
         return;
     }
+
+    /* 2026-12-08: 速率估计每帧都跑(不管 path_state), 保证 `4` 打开时速率已经收敛;
+     * 转向使用只在 NORMAL/RECOVERY/WHITEOUT 分支里做. */
+    ctrl_dev_rate_update(dev_sample, dt_ms);
+    dev_rate_term = (0 != ctrl_dev_rate_en) ?
+                    (ctrl_dev_kp * ctrl_dev_rate_t * (float)ctrl_dev_rate_out) : 0.0f;
+    ctrl_dev_rate_milli = ctrl_round_i16(dev_rate_term * 1000.0f);
 
     if(0 == ctrl_base_cmd)
     {
@@ -1000,7 +1051,11 @@ void control_vision_update (void)
         case TRACK_PATH_WHITEOUT_FOLLOW:
             ctrl_dev_f += filter_alpha * ((float)dev_sample - ctrl_dev_f);
             ctrl_trend_f += filter_alpha * ((float)trend_sample - ctrl_trend_f);
-            target_ratio = (ctrl_dev_kp * ctrl_dev_f + ctrl_trend_kp * ctrl_trend_f +
+            /* 2026-12-08: + dev_rate_term = Kd*T*d(dev)/dt —— 补掉这根环上唯一的阻尼.
+             * 符号与 Kd 同向: P 是负反馈(dev 正 -> 往正打), 速率项在 dev 继续变大时多打一点,
+             * 相当于提前收手, 这是超前, 不是正反馈. */
+            target_ratio = (ctrl_dev_kp * ctrl_dev_f + dev_rate_term +
+                            ctrl_trend_kp * ctrl_trend_f +
                             ctrl_trend_ff * (float)track_trend +
                             ctrl_curv_ff_term()) * ctrl_steer_sign;
             /* V5.15: 元素层转向偏置(环岛八态). 我们的机位补线只能把 dev 拉到 -20 左右,
@@ -1394,6 +1449,20 @@ void control_adjust_curv_ff (int16 dir)
     ctrl_curv_ff_gain = ctrl_clampf(ctrl_curv_ff_gain, -CTRL_CURV_FF_GAIN_MAX, CTRL_CURV_FF_GAIN_MAX);
 }
 int16 control_get_curv_ff_x10000 (void) { return ctrl_round_i16(ctrl_curv_ff_gain * 10000.0f); }
+
+void control_toggle_dev_rate (void)
+{
+    ctrl_dev_rate_en = (0 == ctrl_dev_rate_en) ? 1 : 0;
+}
+uint8 control_get_dev_rate_en (void) { return ctrl_dev_rate_en; }
+void control_adjust_dev_rate_t (int16 dir)
+{
+    ctrl_dev_rate_t = ctrl_clampf(ctrl_dev_rate_t + (float)dir * CTRL_DEV_RATE_T_STEP,
+                                  CTRL_DEV_RATE_T_MIN, CTRL_DEV_RATE_T_MAX);
+}
+int16 control_get_dev_rate_t_x1000 (void) { return ctrl_round_i16(ctrl_dev_rate_t * 1000.0f); }
+int16 control_get_dev_rate (void) { return ctrl_dev_rate_out; }
+int16 control_get_dev_rate_term_milli (void) { return ctrl_dev_rate_milli; }
 
 void control_toggle_speed_lookahead (void)
 {

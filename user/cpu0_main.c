@@ -101,14 +101,16 @@ static void live_stream_tick (void)
     if(0 == live_stream_on) { return; }
     if(++ live_stream_div < LIVE_STREAM_DIV) { return; }
     live_stream_div = 0;
-    printf("S,%lu,%d,%d,%d,%u,%u,%u\r\n",
+    printf("S,%lu,%d,%d,%d,%u,%u,%u,%d,%d\r\n",
            (unsigned long)system_tick_ms,
            (int)track_dev,
            (int)control_get_turn_milli(),
            (int)control_get_base_out(),
            (unsigned)control_get_limit_reason(),
            (unsigned)track_path_state,
-           (unsigned)track_open_rows);
+           (unsigned)track_open_rows,
+           (int)control_get_dev_rate(),          // 2026-12-08: dev 速率 px/s
+           (int)control_get_dev_rate_term_milli());   // 微分项折算的 ratio 千分
 }
 
 
@@ -334,6 +336,11 @@ int core0_main(void)
                 printf("V542 w_est=%u la_src=%u dev_step=%u wfol_decay_ms=%u\r\n",
                        (unsigned)track_debug_w_est, (unsigned)track_debug_la_src,
                        (unsigned)TRACK_DEV_STEP_MAX, (unsigned)TRACK_WFOL_TREND_DECAY_MS);
+                printf("D en=%u T=%d/1000 rate=%d px/s term=%d milli\r\n",
+                       (unsigned)control_get_dev_rate_en(),
+                       (int)control_get_dev_rate_t_x1000(),
+                       (int)control_get_dev_rate(),
+                       (int)control_get_dev_rate_term_milli());
             }
             else if(ch == '[')
             {
@@ -482,6 +489,23 @@ int core0_main(void)
             {
                 track_ring_set_dir((int8)(-track_ring_get_dir()));
                 printf("ring dir=%d\r\n", (int)track_ring_get_dir());
+            }
+            else if(ch == '4')                                  // 2026-12-08: dev 速率(微分)项开关
+            {
+                control_toggle_dev_rate();
+                printf("dev_rate=%u T=%d/1000 rate=%d px/s\r\n",
+                       (unsigned)control_get_dev_rate_en(),
+                       (int)control_get_dev_rate_t_x1000(), (int)control_get_dev_rate());
+            }
+            else if(ch == '{')
+            {
+                control_adjust_dev_rate_t(-1);
+                printf("dev_rate T=%d/1000 (zeta ~= T*5.34/2)\r\n", (int)control_get_dev_rate_t_x1000());
+            }
+            else if(ch == '}')
+            {
+                control_adjust_dev_rate_t(+1);
+                printf("dev_rate T=%d/1000 (zeta ~= T*5.34/2)\r\n", (int)control_get_dev_rate_t_x1000());
             }
             else if(ch == ',')
             {
