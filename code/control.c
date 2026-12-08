@@ -749,24 +749,35 @@ static float ctrl_sched_cap (void)
 {
     float d2;
     float k;
+    float cap;
+    int16 dev = track_dev;
 
     if(0 != element_guidance.active)
     {
         return (float)CTRL_SCHED_BASE_ELEMENT;
     }
-    if(0 == track_debug_curv_ok)
+
+    /* 2026-12-08: 曲率算不出来时不再当直道.
+     * ctrl_curv_abs_update() 在 curv_ok=0 时本来就"保持上一次的值", 这里直接用保持值;
+     * 原先这里 return STRAIGHT, 等于把"看不到弯"当成"没有弯", 而算不出曲率的帧
+     * 恰恰是最难的弯 —— 实测 base>=27 且 |d2|<=5 的 607 帧里 |dev| 均值 26.8. */
+    d2 = ctrl_curv_abs_f;
+    if(d2 <= (float)CTRL_SCHED_D2_LO)      { cap = (float)CTRL_SCHED_BASE_STRAIGHT; }
+    else if(d2 >= (float)CTRL_SCHED_D2_HI) { cap = (float)CTRL_SCHED_BASE_MIN; }
+    else
     {
-        return (float)CTRL_SCHED_BASE_STRAIGHT;
+        k = (d2 - (float)CTRL_SCHED_D2_LO) /
+            ((float)CTRL_SCHED_D2_HI - (float)CTRL_SCHED_D2_LO);
+        cap = (float)CTRL_SCHED_BASE_STRAIGHT -
+              k * ((float)CTRL_SCHED_BASE_STRAIGHT - (float)CTRL_SCHED_BASE_MIN);
     }
 
-    d2 = ctrl_curv_abs_f;
-    if(d2 <= (float)CTRL_SCHED_D2_LO) { return (float)CTRL_SCHED_BASE_STRAIGHT; }
-    if(d2 >= (float)CTRL_SCHED_D2_HI) { return (float)CTRL_SCHED_BASE_MIN; }
-
-    k = (d2 - (float)CTRL_SCHED_D2_LO) /
-        ((float)CTRL_SCHED_D2_HI - (float)CTRL_SCHED_D2_LO);
-    return (float)CTRL_SCHED_BASE_STRAIGHT -
-           k * ((float)CTRL_SCHED_BASE_STRAIGHT - (float)CTRL_SCHED_BASE_MIN);
+    /* dev 兜底: 偏了这么多就别跑直道速度了, 先回来 */
+    if((dev >= (int16)CTRL_SCHED_DEV_GUARD) || (dev <= -(int16)CTRL_SCHED_DEV_GUARD))
+    {
+        if(cap > (float)CTRL_SCHED_BASE_DEV) { cap = (float)CTRL_SCHED_BASE_DEV; }
+    }
+    return cap;
 }
 #endif
 

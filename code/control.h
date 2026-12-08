@@ -37,6 +37,10 @@
 #define CTRL_SCHED_BASE_ELEMENT     (18)
 #define CTRL_SCHED_BASE_RING_REF    (18)   /* [V5.32] 环岛段速度 = 18 × 相位缩放(入环 12.6/环内 15.3/RECOVERY 17.1)
                                            * = 13:07 那版(base18)的实际速度；候选期就开始锁，不跟用户阶段速度。 */
+#define CTRL_SCHED_DEV_GUARD        (30)   /* 2026-12-08: dev 兜底. |dev| >= 此值时把 base 压到下面那档.
+                                          * 依据: base>=27 的帧里有 299 帧 |dev|>=30(最大 67), 车在弯里
+                                          * 却按直道速度跑; 曲率在那些帧又恰好算不出来, 指望不上. */
+#define CTRL_SCHED_BASE_DEV         (20)   /* dev 兜底档 */
 #define CTRL_SCHED_BASE_MIN         (16)
 #define CTRL_SCHED_D2_LO            (5)
 #define CTRL_SCHED_D2_HI            (14)
@@ -84,7 +88,11 @@
  * 56% 的帧连宽度模型都没成立(w_fit=0), 那批 |dev| 中位 41 px、|turn| 94.
  * 所以这时只把由 dev 派生的两项 (P 与 D) 乘这个系数, trend 不乘 (它来自拟合, 用真实行).
  * `(` / `)` 每次 -/+ 0.05; 1.00 = 原行为. */
-#define CTRL_LA2_GAIN_DEFAULT   (0.70f)
+#define CTRL_LA2_GAIN_DEFAULT   (1.00f)   /* 2026-12-08 21:36 实测: 0.70 过不了弯 ——
+                                          * la_src=2 的 |turn| 从 76 掉到 52, |dev| 从 33 涨到 40,
+                                          * |dev|>40 占比 19% -> 35%. 差速量本来就与 base 无关
+                                          * (0.04 x dev), 再乘 0.7 就只剩 0.028 x dev, 拐不动.
+                                          * 保留这个开关( `(` / `)` )但默认关, 想试 0.85 可以现场调 */
 #define CTRL_LA2_GAIN_MIN       (0.30f)
 #define CTRL_LA2_GAIN_MAX       (1.00f)
 #define CTRL_LA2_GAIN_STEP      (0.05f)
