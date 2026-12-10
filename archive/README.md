@@ -18,8 +18,10 @@ archive/
 │   ├── znc2-clean-ring/   12-10 clean-ring 分支（认可版 + 只有环岛改动）
 │   └── snap_1957/         12-10 19:53 构建，**带可烧固件** .elf/.hex + 当次 osc/serial
 ├── working-copies/        现场留下的 .v1925 / .v1953 工作副本（10 个文件）
-├── videos/                每段采集一个 mp4（188x120 灰度 ×4 放大，H.264）
-│   └── INDEX.tsv          段名 / 帧数 / 大小 / 转码耗时
+├── videos/                每段采集一个 mp4（188x120 灰度，×3 放大 = 564x360）
+│   ├── INDEX.tsv          段名 / 帧数 / 大小 / 转码耗时
+│   └── SHA256SUMS         127 个视频的校验和
+│                          H.264 / CRF 30 / 30 fps / 共 76.5 MB（原始 3.7 GB，约 1/49）
 └── data/
     ├── logs_all_20261128-20261211.tar.gz   全部串口/示波器日志（142 log + 153 csv + 51 png）
     ├── out_all_20261211.tar.gz             全部分析中间产物（报告、图、脚本输出）
