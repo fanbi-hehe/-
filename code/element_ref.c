@@ -1365,7 +1365,9 @@ static void Ring_State_Update (void)
         Ring_Update_Exit_Point(c2r, c2c,
             &s_ring_exit1_corner2_row, &s_ring_exit1_corner2_col, &s_ring_exit2_miss_frames);
 
-        if((s_ring_exit1_corner1_row >= 0) && (s_ring_exit1_corner2_row >= 0)
+        /* [V5.44] 角点判据要过了最短 INSIDE 时长才认(右环实测 25 帧就被它提前兑现) */
+        if((s_ring_state_frames >= EREF_RING_INSIDE_MIN_FRAMES)
+           && (s_ring_exit1_corner1_row >= 0) && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit1_miss_frames <= EREF_EXIT_POINT_HOLD)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
         {
@@ -1377,7 +1379,8 @@ static void Ring_State_Update (void)
            track_open_rows 从 ~20 冲到 50~61 并持续 3~8 帧(右环 fr 261/265、左环 fr 329)。
            这是"路真开了"的物理标志, 比参考实现的"先收后放"角点稳得多(那张判据 340~365 帧 0 命中)。
            INSIDE 里命中就认作到出环口, 交给 EXIT1(+100)/EXIT2(+50) 拐出去。 */
-        if((s_ring_state_frames >= EREF_RING_INSIDE_MOUTH_MIN_FRAMES)
+        /* [V5.44] 白带判据同样要过最短时长 */
+        if((s_ring_state_frames >= EREF_RING_INSIDE_MIN_FRAMES)
            && (track_open_rows >= (uint16)EREF_RING_INSIDE_MOUTH_OPEN))
         {
             if(s_ring_inside_mouth_frames < 255U) { s_ring_inside_mouth_frames ++; }

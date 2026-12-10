@@ -145,6 +145,10 @@
 #define EREF_RING_APPROACH_MAX_FRAMES 220U          /* [V5.19] APPROACH 超时 4.4 s(150->220): 现在要等“掠过近口后近口重开”,
                                                        base 14 慢速时 20:14 右环那次的 132 帧会变成 ~170 帧 */
 #define EREF_RING_ENTRY_MAX_FRAMES    2000U
+/* [V5.44] INSIDE 最短帧数: 过关口太快的"出环判据"一律不认。
+ * 2026-12-10 11:53 右环 INSIDE 只有 25 / 42 帧(左环 107 / 229): 锁上了、也进了 ENTRY,
+ * 但半秒就被 Ring_Find_Exit1_Corners / RXM 判成出环口, 车只"点了一下头". */
+#define EREF_RING_INSIDE_MIN_FRAMES   70U
 #define EREF_RING_INSIDE_MAX_FRAMES   400U            /* [V5.22] 原来是 2000(等于没有兜底)。
                                                        2026-12-07/08 实车: 出环角点一帧没命中就一直绕岛
                                                        (左环 INSIDE 1453 帧 / 右环 1394 帧 = 29 s 还在转)。
