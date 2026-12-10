@@ -231,6 +231,9 @@ static uint8  s_ring_near_mouth_passed = 0U;        /* V5.19: 已经掠过近处那个出
 static uint8  s_dbg_home_lost = 0U;
 static uint8  s_dbg_peak      = 0U;
 static uint8  s_dbg_near      = 0U;
+/* [V5.57] 识别到 N 次环岛后自动关掉环岛层, 发 r 重置 */
+static uint8  s_ring_use      = 0U;
+static uint8  s_ring_lockout  = 0U;
 /* [V5.43] EXIT1/EXIT2 里"真实线回来了"的连续帧数: 白带消失 + 几何恢复 -> 立刻撤偏置 */
 static uint8  s_ring_exit_clean = 0U;
 static int    s_ring_entry_corner_row = -1;
@@ -270,6 +273,24 @@ static uint8 s_left_fail = 0U;                     /* 左环入口判据失败位图(诊断)
 static uint8 s_right_fail = 0U;                    /* 右环入口判据失败位图(诊断) */
 
 /* 参考 Ring_Set_State()（Camera.c:666-708） */
+/* [V5.57] 锁上一次环岛就记一次; 到 EREF_RING_USE_MAX 次后锁死环岛层。 */
+static void Ring_Note_Use (void)
+{
+    if(s_ring_use < 255U) { s_ring_use ++; }
+    /* [V5.57] 到 EREF_RING_USE_MAX 次: 只提示, 不打断当前这个环;
+     * 从下一次判据开始就拒绝新的锁定(见两个 Element_Judgment_* 的入口闸门)。 */
+    if(s_ring_use == (uint8)EREF_RING_USE_MAX)
+    {
+        printf("RLO,%lu,%u\r\n", (unsigned long)system_tick_ms, (unsigned)s_ring_use);
+    }
+}
+
+void element_ref_ring_use_reset (void)
+{
+    s_ring_use     = 0U;
+    s_ring_lockout = 0U;
+}
+
 static void Ring_Set_State (uint8 state)
 {
 #if EREF_LOG_ENABLE
@@ -1608,6 +1629,12 @@ static void Element_Judgment_Left_Rings (void)
 {
     uint8 fail = 0U;
 
+    if((0U != s_ring_lockout) || (s_ring_use >= (uint8)EREF_RING_USE_MAX))
+    {
+        s_left_ok_frames = 0U;      /* [V5.57] 已经做过 EREF_RING_USE_MAX 个环, 不再锁 */
+        return;
+    }
+
     if(s_miss_right > 60)                                                    { fail |= 0x01U; }
     if(s_off_line > 60)                                                      { fail |= 0x02U; }
     if(s_left_jump_count < EREF_JUMP_MIN_COUNT)                              { fail |= 0x04U; }
@@ -1633,6 +1660,7 @@ static void Element_Judgment_Left_Rings (void)
     {
         s_left_ok_frames = 0U;
         s_rings = 1;
+        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1641,6 +1669,12 @@ static void Element_Judgment_Left_Rings (void)
 static void Element_Judgment_Right_Rings (void)
 {
     uint8 fail = 0U;
+
+    if((0U != s_ring_lockout) || (s_ring_use >= (uint8)EREF_RING_USE_MAX))
+    {
+        s_right_ok_frames = 0U;     /* [V5.57] */
+        return;
+    }
 
     if(s_miss_left > 30)                                                     { fail |= 0x01U; }
     if(s_off_line > 32)                                                      { fail |= 0x02U; }
@@ -1668,6 +1702,7 @@ static void Element_Judgment_Right_Rings (void)
     {
         s_right_ok_frames = 0U;
         s_rings = 2;
+        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1962,10 +1997,12 @@ void element_ref_ring_force (int8 dir)
     if(dir > 0)
     {
         s_rings = 2;
+        Ring_Note_Use();                    /* [V5.57] */
     }
     else if(dir < 0)
     {
         s_rings = 1;
+        Ring_Note_Use();                    /* [V5.57] */
     }
     else
     {

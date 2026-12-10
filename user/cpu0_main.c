@@ -114,6 +114,22 @@ static void live_stream_tick (void)
 }
 
 
+static uint16 camera_expo = 460U;           /* 2026-12-10: 512 -> 460(-10%) */
+
+uint16 camera_expo_get (void)
+{
+    return camera_expo;
+}
+
+void camera_expo_set (uint16 v)
+{
+    if(v < 200U) { v = 200U; }
+    if(v > 620U) { v = 620U; }
+    camera_expo = v;
+    (void)mt9v03x_set_exposure_time(v);
+    printf("expo=%u\r\n", (unsigned)v);
+}
+
 int core0_main(void)
 {
     uint8 ch;
@@ -135,6 +151,9 @@ int core0_main(void)
         track_view_message(180, "camera init fail, retry");
         system_delay_ms(500);
     }
+    /* 2026-12-10: 曝光压一点. 实测 mean 223/255、68% 像素 >=250, 白带边界糊成一片;
+     * 512 -> 460. 串口 ';' / '\'' 各 -20 / +20, 会打印 expo=当前值. */
+    camera_expo_set(camera_expo_get());
     track_clear();
     element_init();                                              // Legacy comment omitted after encoding cleanup.
     // Legacy comment omitted after encoding cleanup.
@@ -199,6 +218,7 @@ int core0_main(void)
             {
 #if CTRL_KEY_START_EN
                 control_clear_fault();
+                element_ref_ring_use_reset();     /* [V5.57] */
                 control_start();
 #endif
             }
@@ -240,6 +260,7 @@ int core0_main(void)
             else if((ch == 'r') || (ch == 'R'))
             {
                 control_clear_fault();
+                element_ref_ring_use_reset();     /* [V5.57] 发 r 重置环岛计数 */
                 control_start();
                 if(CTRL_RUN == control_get_state())
                 {
@@ -422,6 +443,24 @@ int core0_main(void)
                 control_cycle_speed_filter();
                 printf("speed filter=%u (0 raw, 1 avg3, 2 avg5, 3 ema)\r\n",
                        (unsigned)control_get_speed_filter());
+            }
+            else if(ch == '8')                                  // 2026-12-10: 拐弯灵敏度 +5%
+            {
+                control_set_steer_sens((uint16)(control_get_steer_sens() + 5U));
+                printf("sens=%u\r\n", (unsigned)control_get_steer_sens());
+            }
+            else if(ch == '9')                                  // 2026-12-10: 拐弯灵敏度 -5%
+            {
+                control_set_steer_sens((uint16)(control_get_steer_sens() - 5U));
+                printf("sens=%u\r\n", (unsigned)control_get_steer_sens());
+            }
+            else if(ch == ';')                                  // 2026-12-10: 曝光 -20
+            {
+                camera_expo_set((uint16)(camera_expo_get() - 20U));
+            }
+            else if(ch == '\'')                                 // 2026-12-10: 曝光 +20
+            {
+                camera_expo_set((uint16)(camera_expo_get() + 20U));
             }
             else if(ch == ':')                                  // V5.19: 十字锁线开关（'0'~'3' 被显示模式占用）
             {

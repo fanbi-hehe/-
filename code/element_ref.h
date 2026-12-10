@@ -113,6 +113,8 @@
  * 右环靠 dev 就有 +104, 不用加。
  * 历史(别丢): 2026-12-08 曾把 INSIDE 设成 150(= 半个满舵), 实车是"拐进去后又一个超级大拐";
  * 之后 INSIDE 一直给 0。所以这次左环只给 40, 不要往 100 以上加。 */
+/* [V5.57] 识别到几次环岛之后就自动关掉环岛层(发 r 重置)。 */
+#define EREF_RING_USE_MAX    (2U)
 #define EREF_STEER_INSIDE_L  (40)
 #define EREF_STEER_INSIDE_R  (0)
 /* [V5.50] 出环偏置按方向分开: 右环旁边是白柜子, 拐小了直接锁上去; 左环原来偏大。 */
@@ -220,7 +222,8 @@
 /* ================================ 对外接口 ================================ */
 void  element_ref_init(void);
 void  element_ref_process(void);                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
-void  element_ref_ring_force(int8 dir);             /* V5.15 融合: V5.14 判到环岛时点火参考状态机 (+1 右 / -1 左) */                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
+void  element_ref_ring_force(int8 dir);
+void  element_ref_ring_use_reset(void);    /* [V5.57] 发 r 时清零环岛计数并解除锁死 */             /* V5.15 融合: V5.14 判到环岛时点火参考状态机 (+1 右 / -1 左) */                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
 
 uint8 element_ref_ring_active(void);                /* 1 = 圆环已锁定（含全部 8 态） */
 uint8 element_ref_ring_candidate(void);             /* V5.21: 初判预确认或已锁定；十字必须立即让位，不能等 CONFIRM */
