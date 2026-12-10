@@ -110,8 +110,8 @@
                                                      环内的弯普通循迹(中线 + 前瞻)本来就跟着走，不需要偏置；
                                                      偏置反而把车压向岛内、外边界被图像边缘饱和 -> 出环角点判据也更难命中。
                                                      2026-12-08 实车 R 行: INSIDE 全程 bias=150，持续 179~400 帧(3.6~8 s)。 */
-#define EREF_STEER_EXIT1     (100)
-#define EREF_STEER_EXIT2     (50)
+#define EREF_STEER_EXIT1     (120)                /* [V5.49] 100 -> 120: 出环拐小了 */
+#define EREF_STEER_EXIT2     (80)                 /* [V5.49] 50 -> 80: 出环后半段也别松太快 */
 /* 运行时调偏置(串口 / 和 *): 不用重刷就能找值, 掉电恢复上面默认值。 */
 #define EREF_STEER_STEP      (20)
 #define EREF_ENTRY_CONFIRM_LOST 3                   /* 参考 5 行里 3 行丢线（帧内窗口，不缩放） */
