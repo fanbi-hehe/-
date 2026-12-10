@@ -857,6 +857,14 @@ static void track_fill_gap_mid (void)
 #if (TRACK_FILL_GAP_EN > 0)
     int16 y;
 
+    /* 环岛窗口内不补: 环岛有 element_ref 的 Ring_Rebuild_Fill 在管中线,
+     * 两条补线同时写 mid_fixed 会打架 (2026-12-10 环岛线口述的'识别了但不拐'就吃过这个亏).
+     * 隔离后环岛测试条件与 V5.40 完全一致. */
+    if((0 != element_ref_ring_active()) || (0U != element_ref_ring_candidate()))
+    {
+        return;
+    }
+
     if(0 != track_overexposed)
     {
         return;                                     /* 过曝帧左右两边都是假的, 补出来必错 */

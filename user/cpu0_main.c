@@ -338,6 +338,8 @@ int core0_main(void)
                 printf("white_straight=%u (1=È«°×Ö±ÐÐ) white_rows=%u meas=%u\r\n",
                        (unsigned)track_white_straight, (unsigned)track_whiteout_rows,
                        (unsigned)track_measured_rows);
+                printf("gap_fill=%u la_slide=%u (gap fill rows / la slide rows)\r\n",
+                       (unsigned)track_debug_gap_fill, (unsigned)track_debug_la_slide);
                 printf("D en=%u T=%d/1000 rate=%d px/s term=%d milli\r\n",
                        (unsigned)control_get_dev_rate_en(),
                        (int)control_get_dev_rate_t_x1000(),
