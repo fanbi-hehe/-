@@ -227,6 +227,10 @@ static int    s_ring_prev_valley_row = -1;
 static uint8  s_ring_home_lost_peak = 0U;           /* CONFIRM/APPROACH 期间本侧丢线峰值 */
 static uint8  s_ring_approach_close_frames = 0U;    /* V5.19: 本侧丢线连续低于阈值(近处出环口)的帧数 */
 static uint8  s_ring_near_mouth_passed = 0U;        /* V5.19: 已经掠过近处那个出环口 */
+/* [V5.41] 诊断: APPROACH 入口判据的三条输入, 只给 R 行遥测用 */
+static uint8  s_dbg_home_lost = 0U;
+static uint8  s_dbg_peak      = 0U;
+static uint8  s_dbg_near      = 0U;
 static int    s_ring_entry_corner_row = -1;
 static int    s_ring_entry_corner_col = -1;
 static int    s_ring_exit1_corner1_row = -1;
@@ -1256,8 +1260,15 @@ static void Ring_State_Update (void)
 
     case EREF_RING_APPROACH:
     {
+        uint8 peak_prev;
         uint8 home_lost = (1U == direction) ? s_band_lost_l : s_band_lost_r;   /* 和 R 行的 bl/br 同一个口径 */
+        /* [V5.41] 峰值先留一份旧值: 下面用"上一帧的峰值"做比较。
+         * 原来是同帧先抬峰值再比较, 本帧创下新高(右环实测 61 行)之后,
+         * 下一帧本侧回落到 50 就永远差 3 行进不去 —— 2026-12-10 11:22 右环就这么超时。 */
+        peak_prev = s_ring_home_lost_peak;
         if(home_lost > s_ring_home_lost_peak) { s_ring_home_lost_peak = home_lost; }
+        s_dbg_home_lost = home_lost;
+        s_dbg_peak      = s_ring_home_lost_peak;
         if(home_lost < EREF_NEAR_MOUTH_LOST_TH)
         {
             if(s_ring_approach_close_frames < 255U) { s_ring_approach_close_frames ++; }
@@ -1273,6 +1284,7 @@ static void Ring_State_Update (void)
         {
             s_ring_near_mouth_passed = 1U;
         }
+        s_dbg_near = s_ring_near_mouth_passed;
 
         valley_row = Ring_Find_Approach_Valley(direction, &valley_col);
         if(valley_row >= 0)
@@ -1290,7 +1302,7 @@ static void Ring_State_Update (void)
                 if(0U != s_ring_near_mouth_passed)
                 {
                     if((uint16)((uint16)home_lost + (uint16)EREF_ENTRY_LOST_TOL) >=
-                       (uint16)s_ring_home_lost_peak)
+                       (uint16)peak_prev)
                     {
                         Ring_Set_State(EREF_RING_ENTRY);
                     }
@@ -1751,14 +1763,15 @@ void element_ref_process (void)
         if(++ s_log_div >= EREF_LOG_DIV)
         {
             s_log_div = 0U;
-            printf("R,%lu,%u,%d,%u,%d,%u,%u,%d,%d,%d,%u,%u,%d,%u,%u\r\n",
+            printf("R,%lu,%u,%d,%u,%d,%u,%u,%d,%d,%d,%u,%u,%d,%u,%u,%u,%u,%u\r\n",
                    (unsigned long)system_tick_ms,
                    (unsigned)s_ring_phase, (int)s_rings, (unsigned)s_ring_state_frames,
                    (int)s_ring_prev_valley_row, (unsigned)s_left_jump_count,
                    (unsigned)s_right_jump_count, (int)s_miss_left, (int)s_miss_right,
                    (int)s_off_line, (unsigned)track_open_rows, (unsigned)track_debug_w_fit,
                    (int)element_ref_steer_bias(), (unsigned)s_band_lost_l,
-                   (unsigned)s_band_lost_r);
+                   (unsigned)s_band_lost_r,
+                   (unsigned)s_dbg_home_lost, (unsigned)s_dbg_peak, (unsigned)s_dbg_near);
         }
     }
     else
