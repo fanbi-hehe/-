@@ -1485,14 +1485,18 @@ static void Ring_State_Update (void)
             s_ring_exit_clean = 0U;
         }
         if((s_ring_exit_clean >= EREF_EXIT_CLEAN_FRAMES) &&
-           (s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES)))
+           (s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                           : EREF_EXIT1_DELAY_FRAMES_L)
+                                            + EREF_RING_EXIT1_MIN_FRAMES)))
         {
             Ring_Set_State(EREF_RING_RECOVERY);
             break;
         }
 
         /* V5.22: 再加最小帧数，保证 +100 段真的有时间作用到车上 */
-        if((s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES))
+        if((s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                           : EREF_EXIT1_DELAY_FRAMES_L)
+                                            + EREF_RING_EXIT1_MIN_FRAMES))
            && (s_ring_feature_count >= 1U)
            && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
@@ -1893,8 +1897,12 @@ int16 element_ref_steer_bias (void)
     case EREF_RING_ENTRY:    return (int16)(d * s_st_entry);
     case EREF_RING_INSIDE:   return (int16)(d * s_st_inside);
     case EREF_RING_EXIT1:
-        /* [V5.50] 先沿原路径再走 EREF_EXIT1_DELAY_FRAMES 帧, 再开始加出环偏置 */
-        if(s_ring_state_frames < (uint16)EREF_EXIT1_DELAY_FRAMES) { return 0; }
+        /* [V5.50/52] 先沿原路径再走几帧, 再开始加出环偏置; 右环的延迟更长 */
+        if(s_ring_state_frames < (uint16)((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                         : EREF_EXIT1_DELAY_FRAMES_L))
+        {
+            return 0;
+        }
         return (int16)(d * ((2 == s_rings) ? s_st_exit1_r : s_st_exit1_l));
     case EREF_RING_EXIT2:    return (int16)(d * ((2 == s_rings) ? s_st_exit2_r : s_st_exit2_l));
     default:                 return 0;

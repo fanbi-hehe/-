@@ -118,8 +118,10 @@
 /* [V5.50] 认出出环点之后先沿当前路径再走几帧, 再开始加出环偏置。
  * 2026-12-10: 识别到出环点的瞬间车其实还在环内, 马上拐会拐早(右环就是拐早+撞柜子)。
  * 10 帧 = 0.2 s, base 15.3 下约 6 cm。 */
-#define EREF_EXIT1_DELAY_FRAMES (5U)     /* 2026-12-10: 8 -> 5 帧(0.1 s, base15.3 约 3 cm);
-                                          * EXIT1 最短 = 延迟 + 10 = 15 帧 */
+/* [V5.52] 出环延迟按方向分开(用户: '右环再调调, 拐弯延时再给一点点') */
+#define EREF_EXIT1_DELAY_FRAMES_L (5U)    /* 左环 0.10 s ≈ 3 cm */
+#define EREF_EXIT1_DELAY_FRAMES_R (8U)    /* 右环 0.16 s ≈ 5 cm(旁边是白柜子, 宁愿晚拐) */
+#define EREF_EXIT1_DELAY_FRAMES   EREF_EXIT1_DELAY_FRAMES_L   /* 兼容旧引用 */
 /* 运行时调偏置(串口 / 和 *): 不用重刷就能找值, 掉电恢复上面默认值。 */
 #define EREF_STEER_STEP      (20)
 #define EREF_ENTRY_CONFIRM_LOST 3                   /* 参考 5 行里 3 行丢线（帧内窗口，不缩放） */
