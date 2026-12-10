@@ -107,6 +107,13 @@
 
 /* ================================ 圆环：出环 / 恢复 ================================ */
 #define EREF_EXIT_POINT_HOLD    1U                  /* 参考 RING_EXIT_POINT_HOLD_FRAMES=1（帧数不变） */
+/* [V5.43] EXIT1/EXIT2 早退判据: 真实线回来了(白带消失 + 几何恢复)就立刻撤偏置。
+ * 2026-12-10 11:47 最后一个右环: EXIT2 还揣着 +50, 而补线已撤、dev 变成 -30,
+ * 命令从 +200 甩到 -200, 车冲出赛道。 */
+#define EREF_EXIT_CLEAN_OPEN_ROWS    8U
+#define EREF_EXIT_CLEAN_WFIT         80U
+#define EREF_EXIT_CLEAN_OFF          25
+#define EREF_EXIT_CLEAN_FRAMES       3U
 #define EREF_EXIT1_SCAN_HI      110                 /* 参考 55 -> 110 */
 #define EREF_EXIT1_SCAN_LO      30                  /* 参考 15 -> 30 */
 #define EREF_EXIT2_SCAN_HI      90                  /* 参考 45 -> 90 */

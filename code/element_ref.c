@@ -231,6 +231,8 @@ static uint8  s_ring_near_mouth_passed = 0U;        /* V5.19: 已经掠过近处那个出
 static uint8  s_dbg_home_lost = 0U;
 static uint8  s_dbg_peak      = 0U;
 static uint8  s_dbg_near      = 0U;
+/* [V5.43] EXIT1/EXIT2 里"真实线回来了"的连续帧数: 白带消失 + 几何恢复 -> 立刻撤偏置 */
+static uint8  s_ring_exit_clean = 0U;
 static int    s_ring_entry_corner_row = -1;
 static int    s_ring_entry_corner_col = -1;
 static int    s_ring_exit1_corner1_row = -1;
@@ -1465,6 +1467,25 @@ static void Ring_State_Update (void)
             s_ring_feature_count = 0U;
         }
 
+        /* [V5.43] 真实线回来了(白带消失 + 几何恢复)就立刻收工: 2026-12-10 11:47 最后一个右环,
+         * EXIT1/EXIT2 还揣着 +100/+50, 而补线已撤、dev 变成 -30 -> 命令从 +200 甩到 -200 冲出去。 */
+        if((track_open_rows <= EREF_EXIT_CLEAN_OPEN_ROWS) &&
+           (track_debug_w_fit >= EREF_EXIT_CLEAN_WFIT) &&
+           (s_off_line <= EREF_EXIT_CLEAN_OFF))
+        {
+            if(s_ring_exit_clean < 255U) { s_ring_exit_clean ++; }
+        }
+        else
+        {
+            s_ring_exit_clean = 0U;
+        }
+        if((s_ring_exit_clean >= EREF_EXIT_CLEAN_FRAMES) &&
+           (s_ring_state_frames >= EREF_RING_EXIT1_MIN_FRAMES))
+        {
+            Ring_Set_State(EREF_RING_RECOVERY);
+            break;
+        }
+
         /* V5.22: 再加最小帧数，保证 +100 段真的有时间作用到车上 */
         if((s_ring_state_frames >= EREF_RING_EXIT1_MIN_FRAMES)
            && (s_ring_feature_count >= 1U)
@@ -1507,6 +1528,22 @@ static void Ring_State_Update (void)
            2026-12-07 实车: 右环 EXIT2 只停 1 帧就切 RECOVERY -> 车没拐出去,一直在环里绕; 同一天左环 EXIT2 自然停了 13 帧 -> 正常出环
            [V5.26] 右环单独放宽到 55 帧: 右环出环口要 ~1.1 s 的 +50 才拐得出去, 而 exit2_row_increased 会提前成立把它截短
            (2026-12-08 13:36 那次只 16 帧 -> 直直冲出赛道; 13:29 完美那次是 60 帧超时)。 */
+        if((track_open_rows <= EREF_EXIT_CLEAN_OPEN_ROWS) &&
+           (track_debug_w_fit >= EREF_EXIT_CLEAN_WFIT) &&
+           (s_off_line <= EREF_EXIT_CLEAN_OFF))
+        {
+            if(s_ring_exit_clean < 255U) { s_ring_exit_clean ++; }
+        }
+        else
+        {
+            s_ring_exit_clean = 0U;
+        }
+        if((s_ring_exit_clean >= EREF_EXIT_CLEAN_FRAMES) &&
+           (s_ring_state_frames >= EREF_RING_EXIT2_MIN_FRAMES))
+        {
+            Ring_Set_State(EREF_RING_RECOVERY);
+            break;
+        }
         if((s_ring_state_frames >= EREF_RING_EXIT2_MIN_FRAMES)
            && ((0 != exit2_row_increased) || (s_ring_state_frames >= EREF_RING_EXIT2_MAX_FRAMES)))
         {
