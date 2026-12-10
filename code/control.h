@@ -67,6 +67,16 @@
 #define CTRL_SCHED_D2_HI            (22)   /* 14 -> 22: 只有 |d2| >= 22 才压到封底 */
 
 // 20 ms incremental PI. Floating conversion keeps the same units and formula.
+/* 2026-12-10: 拐弯灵敏度(百分比). 100 = 原样; 只缩放最终转向比, 不碰标定.
+ * 现场调: 串口 8 = +5%, 9 = -5%, 范围 60~160. */
+/* 2026-12-10: 宽度模型合格率低于阈值时, 最终转向按 CTRL_WFIT_SCALE_MILLI 缩放.
+ * 离线三圈录像验证: P90 115→69‰, |turn|>=150‰ 4.6%→0.3%, 可信帧不受影响. */
+#define CTRL_WFIT_SUPPRESS_PCT   (60U)    /* w_fit 低于此值 = 几何不可信 */
+#define CTRL_WFIT_SCALE_MILLI    (500U)   /* 不可信帧转向 ×0.5 */
+#define CTRL_STEER_SENS_DEFAULT (95U)     /* 2026-12-10: 用户现场调定的 95, 烧录后保持 */
+void   control_set_steer_sens(uint16 pct);
+uint16 control_get_steer_sens(void);
+
 #define CTRL_SPEED_KP           (9.0f)
 #define CTRL_SPEED_KI           (16.0f)  /* 2026-12-08: 4 -> 16. 占空比<->速度约 160 duty/单位,
                                            * 原来 KI=4 补 4 个单位的轮速差要 40 帧(0.8 s),
@@ -149,6 +159,9 @@
 /* [V5.48] 环岛窗口内 trend 的限幅(px): 实测环岛口 trend_lag 到 -60~-120(≈-84~-168 milli),
  * 会把 ±100 的阶段偏置抵掉大半。限到 ±25 px ≈ ±35 milli。 */
 #define CTRL_RING_TREND_CLAMP   (25)
+/* [V5.53] 环岛窗口内 dev 每帧最多变化多少 px。2026-12-10 19:33 #1 右环环内 dev
+ * 在 -56~+55 之间翻, 命令 -141~+282 来回甩(σ=110); 限到 6 让同一次翻号摊到 10+ 帧。 */
+#define CTRL_RING_DEV_STEP      (6)
 /* [V5.37] 环岛窗口刚结束、视野还是 LOST 时的宽限(ms)。
  * 2026-12-08 22:54 右环: RECOVERY 清窗口后画面仍是整片白(path=LOST)、元素不 active,
  * LOST 分支按"停车"处理 -> base 150->0、轮速 ->0, 车停在出口。

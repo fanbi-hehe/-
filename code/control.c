@@ -64,9 +64,32 @@ static float ctrl_dev_f = 0.0f;
 static float ctrl_trend_f = 0.0f;
 static float ctrl_trend_lag_f = 0.0f;   // [V5.33] 老定义 trend 的同类滤波(环岛窗口用)
 static uint32 ctrl_ring_exit_ms = 0;    // [V5.37] 环岛窗口 1->0 的时刻(LOST 宽限用)
+static int16  ctrl_ring_dev      = 0;   // [V5.53] 环岛窗口内 dev 限幅用的上一帧
+static uint8  ctrl_ring_dev_valid = 0;
 static uint8  ctrl_ring_win_last = 0;   // [V5.37] 上一帧的环岛窗口状态
 static float ctrl_dev_kp = CTRL_DEV_KP_DEFAULT;
 static float ctrl_dev_kp_ref = CTRL_DEV_KP_DEFAULT;   // V5.4.6: 用户调的绑定参数(在 REF_ROW 上)
+static uint16 ctrl_steer_sens = CTRL_STEER_SENS_DEFAULT;   /* 2026-12-10: 拐弯灵敏度 % */
+static uint8  ctrl_blind_on    = 0;        /* 2026-12-10: 盲区保持中 */
+static uint8  ctrl_blind_frames = 0;       /* 已保持帧数 */
+static float  ctrl_blind_ratio  = 0.0f;    /* 盲区保持用的转向比 */
+static float  ctrl_blind_curv   = 0.0f;    /* 盲区保持用的曲率(ratio / 速度基准) */
+static uint8  ctrl_blind_lockout = 0;      /* 2026-12-10: 进过环岛就锁死, 按 r 才解 */
+
+static float  ctrl_ratio_hist[32];         /* 最近 32 帧的视觉转向比 */
+static float  ctrl_curv_hist[32];          /* 最近 32 帧的"转向比/速度基准"= 曲率代理 */
+static uint8  ctrl_ratio_hist_n = 0;
+
+/* 2026-12-10: 盲区保持复位 —— 发车('r')时调用 */
+static void ctrl_blind_reset (void)
+{
+    ctrl_blind_on      = 0;
+    ctrl_blind_frames  = 0;
+    ctrl_blind_ratio   = 0.0f;
+    ctrl_blind_curv    = 0.0f;
+    ctrl_blind_lockout = 0;
+    ctrl_ratio_hist_n  = 0;
+}
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
 static float ctrl_trend_ff = CTRL_TREND_FF_DEFAULT;
 static float ctrl_turn_ratio = 0.0f;
@@ -551,6 +574,7 @@ void control_notify_frame (void)
 
 void control_start (void)
 {
+    ctrl_blind_reset();          /* 2026-12-10: 发车复位盲区保持(含环岛锁死) */
     uint32 now = system_tick_ms;
 
     if(CTRL_RUN == ctrl_state) { return; }
@@ -885,6 +909,24 @@ void control_vision_update (void)
         dev_sample = 0;
     }
     ctrl_dev_rate_update(dev_sample, dt_ms);
+    /* [V5.53] 环岛窗口内 dev 帧间变化限到 ±CTRL_RING_DEV_STEP:
+     * 2019-12-10 19:33 #1 右环环内 dev 在 -56~+55 翻, 命令 -141~+282(σ=110)。 */
+    if(0 != ctrl_ring_window())
+    {
+        if(ctrl_ring_dev_valid)
+        {
+            int16 d = (int16)(dev_sample - ctrl_ring_dev);
+
+            if(d >  (int16)CTRL_RING_DEV_STEP) { dev_sample = (int16)(ctrl_ring_dev + CTRL_RING_DEV_STEP); }
+            if(d < -(int16)CTRL_RING_DEV_STEP) { dev_sample = (int16)(ctrl_ring_dev - CTRL_RING_DEV_STEP); }
+        }
+        ctrl_ring_dev       = dev_sample;
+        ctrl_ring_dev_valid = 1;
+    }
+    else
+    {
+        ctrl_ring_dev_valid = 0;
+    }
     /* 2026-12-08: 速率项自身再低通一次 (α=0.5, τ≈29 ms). 实测直道上 |D| 有 15.4 milli,
      * 和 |P| 14.6 一个量级, 里面基本都是速率估计的噪声; 低通一半, 相位代价约 0.2 rad @0.85 Hz.
      * 关掉 `4` 时也照样跟, 免得再打开时是一次阶跃. */
@@ -963,6 +1005,97 @@ void control_vision_update (void)
                 target_ratio = ctrl_clampf(target_ratio,
                                            -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
             }
+            /* 2026-12-10: 盲区 -> 保持进入时的转向比, 超 30 帧开始 0.9/帧 衰减.
+             * 治"弯没拐完就进十字": 那时 dev 可能≈0 但车还在转. */
+            /* 2026-12-10: 盲区保持. 锁的是"最近 8 帧的视觉转向比均值", 不是进入那一帧 ——
+             * 环出口进十字时 dev 常刚好过零, 那一帧 ratio≈0, 锁它等于不转. */
+            ctrl_ratio_hist[ctrl_ratio_hist_n & 31U] = target_ratio;
+            ctrl_curv_hist [ctrl_ratio_hist_n & 31U] =
+                (ctrl_base_out_f > 1.0f) ? (target_ratio / ctrl_base_out_f) : 0.0f;
+            ctrl_ratio_hist_n ++;
+#if (TRACK_BLIND_HOLD_EN > 0)
+            /* 2026-12-10: 环岛一进来就中止保持并锁死 —— 环岛有自己的元素层,
+             * 盲区保持再插一脚只会打架. 按 'r' 复位后才重新允许. */
+            if(0 != ctrl_ring_window())
+            {
+                if(0 != ctrl_blind_on)
+                {
+                    ctrl_blind_on = 0;
+                    printf("BLD,3,%u\r\n", (unsigned)ctrl_blind_frames);   /* 3 = 被环岛中止 */
+                }
+                ctrl_blind_lockout = 1;
+            }
+
+            if((0 != track_blind) && (0U == ctrl_blind_lockout))
+            {
+                uint8 i;
+                uint8 n = (ctrl_ratio_hist_n > 32U) ? 32U : ctrl_ratio_hist_n;
+                float sum = 0.0f;
+                float vmin = 0.0f;
+                float vmax = 0.0f;
+
+                if(0 == ctrl_blind_on)
+                {
+                    ctrl_blind_on     = 1;
+                    ctrl_blind_frames = 0;
+                    /* 2026-12-10: 转向指令是"一拐一拐"的脉冲, 真正代表弧度的是一段
+                     * 时间上的均值(直流分量); 8 帧太短(会被一个脉冲的正负抵消成 0),
+                     * 峰值又过度打舵. 取 32 帧(≈0.55 s)均值, 同时记录 min/max 看抖动. */
+                    /* 2026-12-10(用户方案): 保持的是**曲率**(ratio/速度), 不是转向比.
+                     * 盲区里按 κ*当前速度 给转向, 速度变了半径也不变; κ 再随时间衰减. */
+                    float abs_sum = 0.0f;
+                    float signed_sum = 0.0f;
+
+                    for(i = 0U; i < n; i ++)
+                    {
+                        float v = ctrl_curv_hist[i];
+                        signed_sum += v;
+                        abs_sum    += (v < 0.0f) ? -v : v;
+                        if(v < vmin) { vmin = v; }
+                        if(v > vmax) { vmax = v; }
+                    }
+                    if(n > 0U)
+                    {
+                        signed_sum = signed_sum / (float)n;
+                        abs_sum    = abs_sum / (float)n;
+                    }
+                    /* 2026-12-10: 脉冲信号取"幅值均值", 符号取均值的符号 ——
+                     * 带符号均值会被正负抵消成 0, 保持就形同没开. */
+                    sum = (signed_sum < 0.0f) ? -abs_sum : abs_sum;
+                    ctrl_blind_curv = sum;                       /* κ */
+                    ctrl_blind_ratio = sum * ((ctrl_base_out_f > 1.0f) ? ctrl_base_out_f : 1.0f);
+                    printf("BLD,1,%d,%d,%d,%d,%u\r\n", (int)(sum * 1000.0f),
+                           (int)(ctrl_turn_ratio * 1000.0f),
+                           (int)(vmin * 1000.0f), (int)(vmax * 1000.0f), (unsigned)n);
+                }
+                if(ctrl_blind_frames < 200U) { ctrl_blind_frames ++; }
+                if(ctrl_blind_frames > 20U) { ctrl_blind_curv *= 0.98f; }   /* 曲率衰减 */
+                target_ratio = ctrl_blind_curv *
+                               ((ctrl_base_out_f > 1.0f) ? ctrl_base_out_f : 1.0f);
+                if(target_ratio >  0.35f) { target_ratio =  0.35f; }
+                if(target_ratio < -0.35f) { target_ratio = -0.35f; }
+            }
+            else if(0 != ctrl_blind_on)
+            {
+                ctrl_blind_on = 0;
+                printf("BLD,0,%u\r\n", (unsigned)ctrl_blind_frames);
+            }
+#endif
+
+            /* 2026-12-10: 拐弯灵敏度缩放. 放在所有项(含偏置/环岛封顶)之后,
+             * 只影响最终转向比, 所以 100 时与改动前逐位一致. */
+            if(100U != ctrl_steer_sens)
+            {
+                target_ratio *= ((float)ctrl_steer_sens / 100.0f);
+            }
+
+            /* 2026-12-10: 只在**十字盲区**(前瞻行宽 > 模型 130%)里给转向打折.
+             * 原来用 w_fit<60 当门槛是错的: 数据里"在拐"的帧 w_fit 中位就是 0,
+             * 等于把弯道一起打了五折 -> 拐不过来. */
+            if(0 != track_blind)
+            {
+                target_ratio *= ((float)CTRL_WFIT_SCALE_MILLI / 1000.0f);
+            }
             ctrl_ratio_raw_milli = ctrl_round_i16(target_ratio * 1000.0f);
             ctrl_ratio_limited(target_ratio, dt_ms);
             ctrl_base_f = (float)ctrl_base_cmd;
@@ -987,8 +1120,18 @@ void control_vision_update (void)
             float scale = 1.0f - (1.0f - CTRL_WHITEOUT_MIN_SCALE) * progress;
             ctrl_base_f = (float)ctrl_base_cmd * scale;
             ctrl_ratio_raw_milli = ctrl_round_i16(ctrl_hold_ratio * scale * 1000.0f);
-            ctrl_ratio_limited(ctrl_hold_ratio * scale
-                + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
+            {
+                float tr = ctrl_hold_ratio * scale
+                    + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
+
+                /* [V5.53] 环岛窗口内也封顶: 白口基本都落 HOLD/LOST, 原来这两条不受封顶管,
+                 * 实测能打到 ±300(满舵)。 */
+                if(0 != ctrl_ring_window())
+                {
+                    tr = ctrl_clampf(tr, -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
+                }
+                ctrl_ratio_limited(tr, dt_ms);
+            }
             ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
             break;
         }
@@ -1016,8 +1159,16 @@ void control_vision_update (void)
                 {
                     ctrl_element_hold_ratio = ctrl_turn_ratio;
                 }
-                ctrl_ratio_limited(ctrl_element_hold_ratio
-                    + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
+                {
+                    float tr = ctrl_element_hold_ratio
+                        + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
+
+                    if(0 != ctrl_ring_window())
+                    {
+                        tr = ctrl_clampf(tr, -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
+                    }
+                    ctrl_ratio_limited(tr, dt_ms);
+                }
                 if(0 != element_guidance.active)
                 {
                     ctrl_base_f = (float)ctrl_base_cmd;  // 下面的元素块按 LOST 系数缩
@@ -1336,6 +1487,18 @@ void control_adjust_ratio_slew (int16 dir)
     ctrl_ratio_slew = ctrl_clampf(ctrl_ratio_slew + dir * 0.01f, 0.01f, 0.30f);
 }
 int16 control_get_dev_kp_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp_ref * 10000.0f); }   // V5.4.6: 返回可调的那个(REF_ROW 上的值)
+void control_set_steer_sens (uint16 pct)
+{
+    if(pct < 60U)  { pct = 60U; }
+    if(pct > 160U) { pct = 160U; }
+    ctrl_steer_sens = pct;
+}
+
+uint16 control_get_steer_sens (void)
+{
+    return ctrl_steer_sens;
+}
+
 int16 control_get_dev_kp_eff_x10000 (void) { return ctrl_round_i16(ctrl_dev_kp * 10000.0f); }
 int16 control_get_trend_kp_x10000 (void) { return ctrl_round_i16(ctrl_trend_kp * 10000.0f); }
 int16 control_get_trend_ff_x10000 (void) { return ctrl_round_i16(ctrl_trend_ff * 10000.0f); }
