@@ -178,7 +178,11 @@
                                                        base 14 慢速时 20:14 右环那次的 132 帧会变成 ~170 帧 */
 /* [V5.61] ENTRY 最短帧数: 入环偏置 ±100 至少要作用这么久。
  * 2026-12-10 20:54 左环 ENTRY 只有 14 帧(0.28 s), 车没拐进去。 */
-#define EREF_RING_ENTRY_MIN_FRAMES    30U
+#define EREF_RING_ENTRY_MIN_FRAMES    65U   /* 2026-12-10 20:5x 算过账:
+                                                  * base 12.6 -> 0.25 m/s; ratio 0.10 对应 R≈0.75 m
+                                                  * -> 偏航率 ≈19 deg/s. ENTRY 只有 14 帧(0.28 s) = 5 deg,
+                                                  * 30 帧 = 11 deg, 而进环需 20~30 deg -> 至少要 1.2~1.5 s.
+                                                  * 跑通的环岛 ENTRY 实测 47~78 帧, 所以取 65. */
 #define EREF_RING_ENTRY_MAX_FRAMES    2000U
 /* [V5.44] INSIDE 最短帧数: 过关口太快的"出环判据"一律不认。
  * 2026-12-10 11:53 右环 INSIDE 只有 25 / 42 帧(左环 107 / 229): 锁上了、也进了 ENTRY,
