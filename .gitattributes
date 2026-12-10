@@ -1,0 +1,19 @@
+# 归档包是二进制，禁止 git 做文本/行尾处理
+archive/data/*.tar.gz  binary
+*.tar.gz               binary
+*.hex                  binary
+*.elf                  binary
+*.pgm                  binary
+*.png                  binary
+*.docx                 binary
+
+# 源文件是 GBK + CRLF，交给 git 原样保存（不要自动归一化）
+code/*.c               -text
+code/*.h               -text
+user/*.c               -text
+user/*.h               -text
+archive/versions/**/code/*.c  -text
+archive/versions/**/code/*.h  -text
+archive/versions/**/user/*.c  -text
+archive/versions/**/user/*.h  -text
+*.mp4                  binary

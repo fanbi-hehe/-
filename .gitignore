@@ -39,3 +39,5 @@ data/20261203_2140/
 data/20261203_new/
 data/20261203_v1626/
 data/*.pgm
+# 归档转码中间文件
+archive/videos/_list.txt

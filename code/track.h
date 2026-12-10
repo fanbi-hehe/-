@@ -136,7 +136,7 @@
 #define TRACK_OPEN_ROW_HI       (88)            // 判开口的行区间上界(近处, 模型宽 160 px); 20cm 机位是 64
 #define TRACK_OPEN_NEAR_ROW     (59)            // 记入 open_near 的行号门槛; 20cm 机位是 40
 #define TRACK_OPEN_WIDE_PCT     (125)           // 实测宽 >= 模型宽 *125% 判该行张开
-#define TRACK_FILL_OPEN_MIN_ROWS (4)            // V5.4.4 白天: 带内张开行 >= 此值才做"开口补线"
+#define TRACK_FILL_OPEN_MIN_ROWS (4)            // V5.4.4 白天: 带内张开行 >= 此值才做"开口补线"
 /* 2026-12-10: 空档补线(十字黑缝 / 断线 / 整段无实测边).
  * 与上面"开口补线"的分工:
  *   开口补线: 该行**还有边**, 只是太宽(整行白/弦长张开) -> 用近端锚点斜率一条直线外推;
@@ -159,7 +159,6 @@
                                          * 实测 10:51 那 637 帧: 145 个洞里 48 个是这种残片锚点. */
 #define TRACK_LA_SLIDE_MAX        (10)  /* 前瞻点带内(+-TRACK_CONTROL_BAND_HALF)找不到时,
                                          * 最多往外滑多少行; 0 = 关掉滑动 */
-
 
 extern uint8 track_open_rows;                   // band 内张开行数(含整行全白)
 extern uint8 track_open_near;                   // 其中位于 y >= TRACK_OPEN_NEAR_ROW 的行数
@@ -279,7 +278,7 @@ void  track_set_running(uint8 running);
 // 为什么不再按"开口持续多久"分类: 11-29 实测 cross_28cm_1 有 62 帧(1.24 s)撑过 250 ms 门槛,
 //   于是整个十字被归成 RING, base 被压到 78%, 而且 hold_valid 恒 0 —— 分类只改了标签和速度,
 //   路径仍然由 track_fill_open_mid() 的 1 行斜率线性外推给出, 这才是"有些场景能跑、有些跑不了"的原因.
-#define TRACK_CROSS_ENABLE          (0)         // V5.19: 默认关；串口 ':' 打开（2026-12-07 斜率拟合那版把车甩了，先关）
+#define TRACK_CROSS_ENABLE          (0)         // 2026-12-10: 锁线那套关掉, 改用下面的拐点+拉满         // 2026-12-10: 移植 V5.19 锁线版, 默认开; 串口 ':' 现场开关
 #define TRACK_CROSS_ROW_LO          (34)        // band 下界(远, 约 610 mm)
 #define TRACK_CROSS_ROW_HI          (88)        // band 上界(近, 模型宽 160 px); 再近是满幅白, 判不了宽度
 #define TRACK_CROSS_TRUST_ROW_HI    (107)       // 入口可信区搜索上界(模型宽 186 px, 再大就必然满幅)
@@ -303,6 +302,11 @@ void  track_set_running(uint8 running);
                                                 //   弯道贴边时宽度只比模型多几 px(边线刚出画面), 到不了 150%,
                                                 //   所以这一条仍然把弯道挡在外面.
 #define TRACK_CROSS_CONFIRM_FRAMES  (2)         // 进 APPROACH 的连续确认帧数
+#define TRACK_CROSS_ON_BAND_ROW     (96)        // 带子近沿顶到窗口下沿 = 车已经骑上去
+#define TRACK_CROSS_ON_BAND_ABOVE   (4)         // 骑上带时: 带子远沿**上方**的车道行数
+#define TRACK_CROSS_ON_BAND_WFIT    (60U)       // 骑上带时: 宽度模型合格率下限(几何还可信)
+#define TRACK_CROSS_DEV_MAX         (25)        // 进十字时 |dev| 上限: 十字是正着进的,
+                                                // 环出口/大偏差处不是
 #define TRACK_CROSS_CLEAR_FRAMES    (2)         // 出口确认帧（原 4：X2->X3 只隔 0.2 m，4 帧太慢）
 #define TRACK_CROSS_BLEND_FRAMES    (16)        // 出口斜坡帧数（8 帧=160ms 在 base20 太陡）
 #define TRACK_CROSS_MAX_MS          (3500U)     // 单次接管总时长上限
@@ -325,16 +329,18 @@ void  track_set_running(uint8 running);
 #define TRACK_CROSS_LANE_SPAN       (6)         // 带上下各统计几行
 #define TRACK_CROSS_LANE_ROW_HI     (110)       // 带下方车道行的搜索下限(再近就是车底)
 #define TRACK_CROSS_LANE_MIN        (2)         // 带上下各至少几行车道行
-#define TRACK_CROSS_NEAR_GATE       (36)        // 带近沿(行号大) >= 此值才接管
+#define TRACK_CROSS_NEAR_GATE       (60)        // 2026-12-10: 36 -> 60. 带近沿必须到车前 40cm 内,
+                                                // 否则锁线锚在远处垃圾上(16:25 环出口 gap_lo=37 那两次)
 #define TRACK_CROSS_FIT_SPAN        (12)        // 拟合入口直线时在带下方找几行
-#define TRACK_CROSS_FIT_MIN_ROWS    (3)         // 最少几行才拟合
-#define TRACK_CROSS_LOCK_SLOPE_MAX  (800)       // 锁线斜率上限 0.001 px/行（直线车道物理上约 dev/86）
+#define TRACK_CROSS_FIT_MIN_ROWS    (3)         // 最少几行才拟合
+#define TRACK_CROSS_LOCK_SLOPE_MAX  (300)       // 锁线斜率上限 0.001 px/行(0.3 px/行).
+                                                // 实测真十字 |s| = 10~106; 800 放过了 -538 这种垃圾
 #define TRACK_CROSS_EXIT_TOL        (12)        // 出口: 实测中线与锁线差 <= 此值(px)
-#define TRACK_CROSS_HOLD_MS         (2500U)     // 单次接管上限
-#define TRACK_CROSS_NOCOVER_MS      (800U)      // 这么久还没压到前瞻行就放弃
+#define TRACK_CROSS_HOLD_MS         (3200U)     // 单次接管上限(24 速度下 47cm 白带 ~1.0 s)
+#define TRACK_CROSS_NOCOVER_MS      (1400U)     // 24 速度: 远端触发后到压上带子约 0.4~0.6 s      // 这么久还没压到前瞻行就放弃
 #define TRACK_CROSS_COOLDOWN_MS     (250U)      // 退出冷却（原 800：相邻两个十字只隔 1 s）
 #define TRACK_CROSS_GONE_FRAMES     (6)         // 白带消失这么多帧 = 出口（距离事件，和速度无关）
-#define TRACK_CROSS_RING_GUARD_MS   (1200U)     // 环岛结束后的静默期，这段时间不判十字        // 白带连续消失这么多帧 = 已经过完（防锁线带进环）
+#define TRACK_CROSS_RING_GUARD_MS   (2500U)     // 2026-12-10: 1200 -> 2500. 环出口还要拐 2 s 才出得来
 
 typedef enum
 {
@@ -358,11 +364,30 @@ extern uint8 track_cross_gap_len;       // 开口长度(行)
 extern uint8 track_cross_exit_row;      // 本帧出口锚点行号(255 = 用的虚拟出口)
 extern int16 track_cross_slope;         // 本帧入口斜率, 单位 0.001 px/行(正 = 往右下)
 extern uint8 track_cross_path_rows;     // 本帧被元素路径覆盖的行数(0 = 没接管)
+
+/* ---- 2026-12-10: 找拐点 + 补边线(拉满) 版十字 -------------------------
+ * 每帧独立, 无状态机. 两侧都找到拐点(边线跳变量 >= JUMP_PX) 就当十字,
+ * 把拐点上方的实测边线竖直拉满到图像底部, 其余交给 track_complete().
+ * 现场 16:22 真十字帧实测: maxdL 11~28, maxdR 27~39, 68% 像素饱和(>=250). */
+#define TRACK_CROSS_FILL_EN       (1)        /* 2026-12-10: 只在看到对面拐点时补 */        /* 2026-12-10: 先关, 救车 */       // 0 = 关
+#define TRACK_CROSS_FILL_ROW_LO   (16)      // 找丢线区的行区间(远)
+#define TRACK_CROSS_FILL_ROW_HI   (106)     // 找丢线区的行区间(近)
+#define TRACK_CROSS_FILL_FOOT_LO  (106)     // "脚下"窗口: 斜率锚点只从这里出(该侧实测行)
+#define TRACK_CROSS_FILL_FOOT_HI  (119)
+#define TRACK_CROSS_FILL_FOOT_MIN (4)       // 脚下窗口里该侧至少要这么多实测行
+#define TRACK_CROSS_FILL_GAP_MIN  (6)       // 单侧连续丢线多少行才补
+#define TRACK_CROSS_FILL_DEV_MAX  (60)      // |dev| 上限(只做安全兜底)
+#define TRACK_CROSS_FILL_SLOPE_MAX (400)    // 斜率上限 0.4 px/行
+#define TRACK_CROSS_FILL_EXTEND_MAX (14)    // 从锚点往上最多外推这么多行(再远斜率误差太大)
+#define TRACK_CROSS_FILL_RESID_MAX  (3.0f)  // 拟合野点门限(px)
+#define TRACK_CROSS_FILL_KSTEP_MAX  (30)    // 斜率每帧最多变化(0.001 px/行)
+extern uint8 track_cross_fill_rows;     // 本帧补边线的行数(0 = 没补)
+extern uint8 track_cross_fill_mode;     // 1 = 脚下斜率延长
+
 extern uint8 track_debug_w_resid;       // 实测宽相对"冻结 a"的合格行占比(%), 用来验 a=1390
 void  track_cross_reset(void);
 void  track_cross_set_enable(uint8 en);     // V5.19: 运行期开关(串口 '3'), 默认 TRACK_CROSS_ENABLE
 uint8 track_cross_get_enable(void);
-
 
 // V5.4.4: 用上一帧的开口量反过来闸住 a 的学习.
 // 2026-11-29 实测: 十字 6 帧自由拟合出 a=1729~2029(比标定值高 2%~19%), w_fit 却有 61~89 ——
@@ -444,6 +469,13 @@ typedef enum
 #define TRACK_WHITE_STRAIGHT_CONFIRM_MS (40U)   /* 连续确认: 单帧反光不生效 */
 #define TRACK_WHITE_STRAIGHT_MAX_MS     (1500U)
 extern uint8 track_white_straight;                      // 1 = 本帧按全白直行处理
+#define TRACK_BLIND_W_PCT       (130)                   // 实测: 正常车道 88~100%, 白带 133~158% -> 130 是干净的分界                   // 前瞻行实测宽 > 模型宽 x 此%=盲区(白带边界)
+#define TRACK_BLIND_HOLD_EN     (1)                     /* 2026-12-10: 盲区保持原曲率(原来那套) */
+#define TRACK_FAR_PAIR_ROW_LO   (20)                    /* "对面拐点"搜索区间 */
+#define TRACK_FAR_PAIR_ROW_HI   (52)
+#define TRACK_FAR_PAIR_MIN_ROWS (4)                     /* 两侧都实测的行数 >= 此值 -> 对面可见 */
+extern uint8 track_blind;                               // 1 = 十字盲区
+extern uint8 track_far_pair;                            // 1 = 对面拐点可见(可以补线了)
 
 #define TRACK_TREND_AHEAD       (1)
 #define TRACK_TREND_AHEAD_SPAN  (30)    // 往前看几行(行号减).

@@ -1,0 +1,262 @@
+#ifndef _CONTROL_H_
+#define _CONTROL_H_
+
+#include "zf_common_headfile.h"
+#include "code/motor_encoder.h"
+#include "code/track.h"
+
+// Gitee baseline hardware mapping is retained.
+#define CTRL_LEFT_WHEEL         (MOTOR_1)
+#define CTRL_RIGHT_WHEEL        (MOTOR_2)
+#define CTRL_LEFT_ENC_DIR       (-1)
+#define CTRL_RIGHT_ENC_DIR      (+1)
+#define CTRL_LEFT_MOTOR_SIGN    (+1)
+#define CTRL_RIGHT_MOTOR_SIGN   (+1)
+
+#define CTRL_SPEED_FULL         (120)
+#define CTRL_SPEED_LIMIT_PCT    (20)
+#define CTRL_SPEED_LIMIT        ((int16)((int32)CTRL_SPEED_FULL * CTRL_SPEED_LIMIT_PCT / 100))
+#define CTRL_EXTENDED_SPEED_LIMIT   (60)
+#define CTRL_EXTENDED_SPEED_DEFAULT (1)   /* 2026-12-08: 开, 让直道真能到 24 (限速 24 时会被 24/(1+|ratio|) 压到 22); 上限由随速调度兜住 */
+#define CTRL_FF_LUT_DEFAULT         (0)
+#define CTRL_SPEED_PLANNER_DEFAULT  (0)
+/* ---- 随速调度 (2026-12-08) -------------------------------------------------
+ * 直道 / 弯道 / 元素 三档速度, 只压 base, 完全不碰前瞻行.
+ *   直道: 上限 24;  元素段: 固定 18;  弯道: 按曲率从 24 线性压到 16.
+ *   d2 用滤波值(|d2| EMA tau=100 ms). 实测量程: 直道 0~4 / S 弯 6~11 / 急弯 14.
+ *   d2 <= 5 视为直道; d2 >= 14 压到 16 封底.
+ * 注意: 元素层 element_guidance.active 一旦置位(含误触发/卡住), 这一段就固定给 18;
+ *       直道上只跑 18 就是元素层卡死的信号, 按 `?` 看 el st. */
+#define CTRL_SCHED_ENABLE           (1)
+#define CTRL_SCHED_BASE_STRAIGHT    (24)   /* 2026-12-08 晚: 20 -> 24.
+                                            * [V5.32] 当初 24->20 是因为"环岛接近段也跑这个速度, 24 时环岛锁点/入口判据会漂";
+                                            * 现在 ELEMENT_ENABLE=0, 环岛层整层不跑(候选/锁定都不存在), 这个顾虑不成立;
+                                            * 元素层重新打开时环岛段由 CTRL_SCHED_BASE_RING_REF(18) 兜住, 与本项无关. */
+#define CTRL_SCHED_BASE_ELEMENT     (18)
+#define CTRL_SCHED_BASE_RING_REF    (18)   /* [V5.32] 环岛段速度 = 18 × 相位缩放(入环 12.6/环内 15.3/RECOVERY 17.1)
+                                           * = 13:07 那版(base18)的实际速度；候选期就开始锁，不跟用户阶段速度。 */
+#define CTRL_SCHED_BASE_MIN         (16)
+#define CTRL_SCHED_D2_LO            (5)
+#define CTRL_SCHED_D2_HI            (14)
+
+// 20 ms incremental PI. Floating conversion keeps the same units and formula.
+#define CTRL_SPEED_KP           (9.0f)
+#define CTRL_SPEED_KI           (16.0f)  /* 2026-12-08: 4 -> 16. 占空比<->速度约 160 duty/单位,
+                                           * 原来 KI=4 补 4 个单位的轮速差要 40 帧(0.8 s),
+                                           * 发车时两轮起步不一致会把车掰歪; 16 只要 10 帧(0.2 s) */
+#define CTRL_SPEED_FF           (160.0f)
+#define CTRL_SPEED_TRIM_MAX     (4000.0f)
+#define CTRL_DUTY_MAX           (PWM_DUTY_MAX)
+
+#define CTRL_STEER_SIGN         (+1)
+/* 2026-12-08: |dev| >= 这个值时中线已经贴着图像边界(或 187 坏列), 测量不可信,
+ * 转向按这个值算, 不再按比例放大. 实测贴边帧 |turn| 均值 207, 是平时的 3 倍. */
+#define CTRL_DEV_USE_MAX        (88)
+#define CTRL_DEV_KP_DEFAULT     (0.0020f)   /* 2026-12-04 实测: 0.0025 在 base20 直道等幅摆(-35px), 0.0020 立刻收敛 */
+#define CTRL_DEV_KP_REF_ROW     (59U)       // V5.4.6: Kd 的标定行. 59 是 28 cm 机位下与 11-28 的 40 行等价的预瞄点
+#define CTRL_DEV_KP_REF_MM      (403.0f)    // REF_ROW 到车头的距离(mm), 来自实测行->距离表
+/* 随速增益衰减 (2026-12-04): 差速量 = base x ratio, 所以航向环增益正比于车速.
+ * base 低于参考值不降(低速保持原来的灵敏), 高于参考值按 参考/实际 衰减,
+ * 最多降到 CTRL_GAIN_SCALE_MIN. 实测边界: base20 稳, base22 起振, base24 等幅, base26 出线. */
+#define CTRL_GAIN_REF_BASE      (20)        /* 参考 base: <= 它不降增益.
+                                          * 2026-12-08: 22 -> 20. 判据是乘积 base x deff:
+                                          * 稳定点 20.4x0.00189=0.0386, 24x0.00173=0.0415 越界(实车 24 档振幅 10->26 增长);
+                                          * 参考 20 后 22/24/26 档都回到 0.0378 */
+#define CTRL_GAIN_SCALE_MIN     (0.65f)     /* 增益最多降到 65% */
+#define CTRL_TREND_KP_DEFAULT   (0.0008f)
+#define CTRL_TREND_FF_DEFAULT   (0.0006f)
+#define CTRL_FILTER_ALPHA       (0.50f)   // V5.4.6 回退到已验证值: 11-29 日志反算 0.0023*dev+(kt+kff)*trend 与 ratio_raw 相关 0.999,
+#define CTRL_TURN_RATIO_MAX     (0.30f)
+#define CTRL_RATIO_SLEW_DEFAULT (0.07f)   // per 20 ms reference; scaled by real frame dt
+                                          // V5.4.6 回退: 同一份日志里斜率限幅只有 2/448 帧生效, 0.12 无害但也无用; 回 0.07 保持与 11-28 一致
+#define CTRL_FRAME_REF_MS         (20.0f)
+#define CTRL_FRAME_DT_MAX_MS      (40U)
+#define CTRL_AUTO_LOOKAHEAD_DEFAULT (0)
+#define CTRL_LA_CHANGE_MIN_MS       (100U)      // V5.4.6: 自动前瞻每步最短间隔(配合下面每步最多 4 行)
+// V5.4.6: 曲率自适应前瞻 (`!`). 三档 S0/S1/S2 + 滞回 + 每步限幅 + 换档要连续确认.
+//   判据是 track_debug_curv_d2 (三点二阶差分, 量纲 d2 ~= 9500/R(mm)):
+//     |d2| <= S1-HYST -> S0 直道/缓弯(65 行);  S1..S2 -> S1 过渡(56 行);  |d2| > S2+HYST -> S2 急弯/180(47 行)
+//   ** 行号小 = 看得远 ** (技术文档 6 的实测行->距离表): 65 行 = 368 mm 是三档里最近的,
+//   47 行 = 484 mm 是最远的. 即 S0 = 看近(贴线), S2 = 看远(早拐) —— 行号大 = 近.
+//   2026-11-29 实测: 直道 65 行不画龙, 急弯 47 行提前量够 -> 数值一律不动, 只把名字与注释改对
+//   (原名 FAR/MID/NEAR 正好和距离相反, 见 docs/记录/20261130_复盘_提速与十字计划.md 2.4).
+//   换机位要连 ctrl_la_dist_tab[] 一起重算, 否则 Kd 绑定和这三档都会偏.
+#define CTRL_LA_ROW_S0              (65U)       // 368 mm, 三档里最近(直道/缓弯)
+#define CTRL_LA_ROW_S1              (56U)       // 420 mm, 过渡
+#define CTRL_LA_ROW_S2              (47U)       // 484 mm, 三档里最远(急弯/180)
+#define CTRL_CURV_D2_S1             (6)         // 进 S1 阈值(px); 配 HYST 后 d2>8 进 S1, <4 退 S0
+#define CTRL_CURV_D2_S2             (11)        // 进 S2 阈值(px); 配 HYST 后 d2>13 进 S2, <9 退 S1
+#define CTRL_CURV_HYST              (2)         // 回退滞回(px)
+#define CTRL_LA_STEP_ROWS           (4U)        // 每次最多移动几行, 防 dev 台阶
+#define CTRL_LA_STEP_CONFIRM        (2U)        // 档号变大(=行号变小=看得更远)需连续确认的次数; 方向该不该反过来见清单 D10
+
+// V5.9: 曲率联动 (`9`) —— 一个曲率观测 + 一个时间常数, 同时决定 车速上限 / 前瞻 / 转向前馈.
+//   推导: 弯里 dev ≈ f·L/(2R), 而 L = v·T  =>  dev = f·v·T/(2R)
+//         限住 dev <= D  =>  v <= 2·D·R/(f·T)
+//   取 D = f/2 = 70 px 时化简成  v <= R/T, 也就是"车速(mm/s) ≈ 半径(mm)".
+//   L 由 v·T 自动给出: 只要速度被这个上限压住, L <= R 自动成立, dev 不会撞 ±94 的硬顶.
+//   所以"车速上限"和"前瞻上限"不是两个参数, 是同一个约束的两个投影, 不要分开调.
+//   保守档: T=1.0 s, D=70 px -> base 20 完全不变, base 26/30 在 R<520/600 mm 的弯里
+//   自动退回等效 base R/20. 想让弯里更快, 只有压 T 或放宽 D 两条路, 两条都要曲率前馈兜底.
+#define CTRL_LINK_T_S               (1.00f)     // 目标提前量(秒); 压小=弯里更快但转向更晚
+#define CTRL_LA_SPEED_MM_PER_BASE   (20.0f)     // 1 base = 0.02 m/s = 20 mm/s
+#define CTRL_LINK_DEV_ALLOW_PX      (70.0f)     // 弯里允许的 dev 上限(px); 画面硬顶是 94
+#define CTRL_CAM_F_PX               (140.0f)    // 实测焦距(px)
+#define CTRL_CURV_D2_TO_R           (9500.0f)   // d2 ≈ 9500/R(mm), 需随赛道标定
+#define CTRL_LINK_CAP_TAU_MS        (100.0f)    // |d2| 滤波时间常数; 单帧尖峰不许直接砍速度
+#define CTRL_LINK_CAP_STEP          (2.0f)      // cap 每帧最多变 2 base (约 100 base/s)
+
+
+// V5.8: 曲率前馈 —— 弯里的转向比由几何给, dev 只做残差修正.
+//   现状只有 P: ratio = kd*dev + (kt+kff)*trend. 要产生 0.18 的转向比就得先有
+//   0.18/0.00217 = 83 px 的偏置, 而半车道在 469 mm 处只有约 65 px -> 急弯只能骑到边上撑转向.
+//   d2 量纲 d2 ~= 9500/R(mm); 这台车 ratio ~= 76/R(mm) => kc 物理估算 0.008.
+//   kc 的符号和数值必须实车标定: `>`/`<` 各 +-0.002, 不用重编译. 0 = 关(= 当前行为).
+#define CTRL_CURV_FF_GAIN_DEFAULT   (0.0f)      // ratio / 每单位 d2
+#define CTRL_CURV_FF_GAIN_STEP      (0.002f)
+#define CTRL_CURV_FF_GAIN_MAX       (0.020f)
+#define CTRL_CURV_FF_DB             (5)         // 死区(px): |d2| <= 此值不给前馈(直道 d2 噪声 0~4)
+#define CTRL_CURV_FF_MAX            (0.20f)     // 前馈单项上限(ratio)
+// V5.8: 随速基准前瞻 (`6`). 1 = 基准行按 base 查表, 目标提前量恒 ~1.0 s; 0 = 用曲率三档.
+//   注意: `9`(曲率联动) 打开时本项被它接管 —— 前瞻跟着**限速后的实际车速**走.
+//   为什么需要: base 30(0.60 m/s) 配 420 mm 只有 0.70 s -> 直道发散(2026-11-30 实测打转).
+//   基准表: 20 -> 59 行(400 mm), 24 -> 47(484), 28 -> 38(568), 30 -> 35(596).
+#define CTRL_LA_SPEED_EN_DEFAULT    (0U)
+#define CTRL_LIMIT_NONE             (0)
+#define CTRL_LIMIT_OUTER_WHEEL      (1)
+#define CTRL_LIMIT_RECOVERY         (2)
+#define CTRL_LIMIT_WHITEOUT         (3)
+#define CTRL_LIMIT_CURVE            (4)
+#define CTRL_LIMIT_ELEMENT          (5)         // V5.4.4: 元素层降速/保持
+
+#define CTRL_BASE_DEFAULT       (18)
+#define CTRL_BASE_MAX           (120)
+#define CTRL_RAMP               (2.0f)
+#define CTRL_WHITEOUT_MIN_SCALE (0.70f)
+#define CTRL_WHITEOUT_FOLLOW_SCALE (0.70f)
+#define CTRL_RECOVERY_SCALE     (0.85f)
+
+#define CTRL_VISION_TIMEOUT_MS  (60U)
+#define CTRL_STALL_DUTY         (9500)
+#define CTRL_STALL_SPEED        (6.0f)
+#define CTRL_STALL_MS           (400U)
+#define CTRL_REVERSE_DUTY       (8500)
+#define CTRL_REVERSE_SPEED      (6.0f)
+#define CTRL_REVERSE_MS         (300U)
+#define CTRL_FAULT_BRAKE_MS     (100U)
+
+#define CTRL_CAL_DUTY           (2000)
+#define CTRL_CAL_MS             (300)
+#define CTRL_RUN_TIME_MS        (0)          // 0 = disabled, retained from baseline
+#define CTRL_KEY_START_EN       (1)
+
+#define CTRL_SPEED_EMA_ALPHA    (0.40f)
+#define CTRL_LOG_SIZE           (448)       // V5.4.4: 448 x 51 B = 22.8 KB = 9.0 s, 比 V5.4.3 的 24 KB 还小
+#define CTRL_ELEMENT_HOLD_ALPHA (0.35f)     // V5.4.4: 元素开口内每帧向"进入时的转向"收敛的比例
+#define CTRL_ELEMENT_LOST_SCALE (0.60f)     // V5.4.4: 元素窗口内判 LOST 时的速度系数(不再刹车, 见 control.c LOST 分支)
+
+typedef enum
+{
+    CTRL_IDLE = 0,
+    CTRL_RUN,
+    CTRL_FAULT,
+    CTRL_CALIB
+} control_state_enum;
+
+typedef enum
+{
+    CTRL_FAULT_NONE = 0,
+    CTRL_FAULT_VISION_TIMEOUT,
+    CTRL_FAULT_STALL_LEFT,
+    CTRL_FAULT_STALL_RIGHT,
+    CTRL_FAULT_ENCODER_REVERSE,
+    CTRL_FAULT_ESTOP
+} ctrl_fault_enum;
+
+typedef enum
+{
+    CTRL_SPEED_FILTER_RAW = 0,
+    CTRL_SPEED_FILTER_AVG3,
+    CTRL_SPEED_FILTER_AVG5,
+    CTRL_SPEED_FILTER_EMA,
+    CTRL_SPEED_FILTER_MODE_NUM
+} ctrl_speed_filter_enum;
+
+void  control_init(void);
+void  control_task(void);                    // 20 ms PIT
+void  control_vision_update(void);           // once per processed frame
+void  control_notify_frame(void);            // once per completed camera frame
+void  control_start(void);
+void  control_stop(void);
+void  control_clear_fault(void);
+void  control_emergency(void);
+uint8 control_get_fault(void);
+uint8 control_take_fault_event(void);
+void  control_calibrate(void);               // baseline lifted-wheel direction calibration
+
+void  control_set_base_cmd(int16 base);
+int16 control_get_base_cmd(void);
+void  control_toggle_steer_sign(void);
+int8  control_get_steer_sign(void);
+
+void  control_adjust_dev_kp(int16 dir);
+void  control_adjust_trend_kp(int16 dir);
+void  control_adjust_trend_ff(int16 dir);
+void  control_adjust_ratio_slew(int16 dir);
+void  control_adjust_lookahead(int16 dir);
+void  control_toggle_auto_lookahead(void);
+uint8 control_get_auto_lookahead(void);
+void  control_adjust_curv_ff(int16 dir);
+int16 control_get_curv_ff_x10000(void);
+void  control_toggle_speed_lookahead(void);
+uint8 control_get_speed_lookahead(void);
+void  control_toggle_extended_speed(void);
+uint8 control_get_extended_speed(void);
+int16 control_get_speed_limit(void);
+void  control_toggle_ff_lut(void);
+uint8 control_get_ff_lut(void);
+void  control_toggle_speed_planner(void);
+uint8 control_get_speed_planner(void);
+uint8 control_get_limit_reason(void);
+uint32 control_get_frame_dt_ms(void);
+int16 control_get_dev_kp_x10000(void);        // V5.4.6: 绑定参数(REF_ROW 上的 Kd)
+int16 control_get_dev_kp_eff_x10000(void);    // 当前前瞻行上实际生效的 Kd
+int16 control_get_trend_kp_x10000(void);
+int16 control_get_trend_ff_x10000(void);
+int16 control_get_ratio_slew_milli(void);
+
+void  control_cycle_speed_filter(void);
+uint8 control_get_speed_filter(void);
+int16 control_get_raw_speed_l(void);
+int16 control_get_raw_speed_r(void);
+
+void  control_log_reset(void);
+void  control_log_dump(void);
+uint16 control_log_count(void);
+
+uint8 control_get_state(void);
+int16 control_get_base(void);
+int16 control_get_base_out(void);
+int16 control_get_steer(void);               // display only: rounded current differential
+int16 control_get_turn_milli(void);
+int16 control_get_target_l_x10(void);
+int16 control_get_target_r_x10(void);
+int16 control_get_speed_l(void);
+int16 control_get_speed_r(void);
+int16 control_get_speed_l_x10(void);
+int16 control_get_speed_r_x10(void);
+int16 control_get_duty_l(void);
+int16 control_get_duty_r(void);
+int16 control_get_pid_out_l(void);
+int16 control_get_pid_out_r(void);
+int8  control_get_enc_dir_l(void);
+int8  control_get_enc_dir_r(void);
+int16 control_get_run_left_s(void);
+uint8 control_take_run_done(void);
+
+void  control_set_speed_pid(float kp, float ki, float ff);
+int16 control_get_speed_kp_x100(void);
+int16 control_get_speed_ki_x100(void);
+int16 control_get_speed_ff_x100(void);
+
+#endif

@@ -42,6 +42,8 @@ uint8  track_fit_rows  = 0;
 uint8  track_fit_rms   = 0;
 uint8  track_fit_ok    = 0;
 uint8  track_white_straight = 0;
+uint8  track_blind          = 0;             // 2026-12-10: 前瞻行两侧都没有实测
+uint8  track_far_pair       = 0;             // 2026-12-10: 对面拐点可见
 static uint32 track_white_since_ms = 0;
 int16  track_fit_curv_near = 0;
 int16  track_fit_curv_far  = 0;
@@ -162,6 +164,10 @@ static uint8  track_cross_lock_rows   = 0;          // 参与拟合的行数
 static uint8  track_cross_lock_lo     = 255U;       // 锁线覆盖到哪一行(带近沿)
 static uint8  track_cross_abort       = 0;          // 退出原因: 0=正常 1=超时 2=没压到前瞻行 3=环岛接管
 static uint8  track_cross_gone        = 0;          // 白带连续消失帧数
+uint8 track_cross_fill_rows           = 0;          // 2026-12-10: 本帧拉满的行数
+static uint8 track_cross_fill_l_ref    = 0;          // 滞回: 参照行左边界
+static uint8 track_cross_fill_r_ref    = 0;          // 滞回: 参照行右边界
+static uint8 track_cross_fill_y_ref    = 0;          // 滞回: 从哪一行开始填
 static uint32 track_cross_ring_ms     = 0;          // 最近一次环岛激活的时刻
 
 void track_cross_reset (void);                      // 定义在后面, track_clear() 要先用到
@@ -1919,6 +1925,70 @@ uint8 track_fit_get_enable (void)    { return track_fit_en; }
 
 static void track_deviation (void)
 {
+    /* 2026-12-10: 盲区标志: 前瞻行左、右两侧都没有实测边线(十字白区压到控制行) */
+    {
+        int16 la_b = (int16)track_lookahead_row;
+        uint8 ok_l;
+        uint8 ok_r;
+
+        if(la_b < (int16)TRACK_LOOKAHEAD_MIN) { la_b = (int16)TRACK_LOOKAHEAD_MIN; }
+        if(la_b > (int16)TRACK_LOOKAHEAD_MAX) { la_b = (int16)TRACK_LOOKAHEAD_MAX; }
+        ok_l = (uint8)((0 != track_edge_valid[(uint8)la_b]) &&
+                       (TRACK_EDGE_MEASURED == track_left_src[(uint8)la_b]) &&
+                       (track_left[(uint8)la_b] > 2U));
+        ok_r = (uint8)((0 != track_edge_valid[(uint8)la_b]) &&
+                       (TRACK_EDGE_MEASURED == track_right_src[(uint8)la_b]) &&
+                       (track_right[(uint8)la_b] < (TRACK_W - 3)));
+        /* 2026-12-10: 判据换成"这条边像不像车道" —— 十字里前瞻行一直有实测边线,
+         * 但那是白带边界, 宽度会是模型宽的 130%~160%, 所以按宽度判才抓得住. */
+        {
+            uint16 w_meas  = 0U;
+            uint16 w_model = (uint16)((uint16)track_half_width[(uint8)la_b] * 2U);
+            uint8  bad     = 0U;
+
+            if((0 != track_edge_valid[(uint8)la_b]) &&
+               (track_right[(uint8)la_b] > track_left[(uint8)la_b]))
+            {
+                w_meas = (uint16)(track_right[(uint8)la_b] - track_left[(uint8)la_b]);
+            }
+            if((0 == ok_l) && (0 == ok_r)) { bad = 1U; }
+            else if((w_model > 0U) &&
+                    ((uint32)w_meas * 100U > (uint32)w_model * (uint32)TRACK_BLIND_W_PCT))
+            {
+                bad = 1U;
+            }
+            /* 2026-12-10: 环岛(激活或候选)期间一律不判盲区 —— 环岛有自己的元素层,
+             * 在这里再锁一层转向只会互相打架(实测环里 dev -90、turn 饱和 -252 时还在锁). */
+            if((0 != element_ref_ring_active()) || (0U != element_ref_ring_candidate()))
+            {
+                bad = 0U;
+            }
+            track_blind = bad;
+        }
+
+        /* 2026-12-10: 对面拐点 = **白带上沿上方那一小段**能双侧实测.
+         * 不能拿固定行窗口(20~52)判 —— 那样正常开车也有 60% 的帧成立, 没有区分度. */
+        {
+            int16 yf;
+            uint8 n_far = 0U;
+
+            track_far_pair = 0U;
+            if((0 != track_cross_gap_len) && (track_cross_gap_hi > 18U))
+            {
+                for(yf = (int16)((int16)track_cross_gap_hi - 10); yf <= (int16)((int16)track_cross_gap_hi - 1); yf ++)
+                {
+                    if(yf < 0) { continue; }
+                    if((0 != track_edge_valid[(uint8)yf]) &&
+                       (TRACK_EDGE_MEASURED == track_left_src[(uint8)yf]) &&
+                       (TRACK_EDGE_MEASURED == track_right_src[(uint8)yf]))
+                    {
+                        n_far ++;
+                    }
+                }
+                track_far_pair = (uint8)((n_far >= 3U) ? 1U : 0U);
+            }
+        }
+    }
     int16 la = (int16)track_lookahead_row;
     int16 near;
     int16 far_mid = TRACK_W / 2;
@@ -2175,7 +2245,9 @@ static void track_deviation (void)
            (0 == track_overexposed) &&
            (0 != track_has_valid_path) &&
            (0 == element_ref_ring_active()) &&
-           (0U == element_ref_ring_candidate()))
+           (0U == element_ref_ring_candidate()) &&
+           (TRACK_CROSS_RUN != track_cross_phase) &&            /* 十字锁线优先 */
+           (0U == track_cross_path_rows))
         {
             uint32 held;
 
@@ -2929,6 +3001,322 @@ uint8 track_cross_get_enable (void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
+// 函数简介     找拐点 + 补边线(拉满)  —— 必须在 track_complete() 之前跑
+// 返回参数     uint8   本帧拉满的行数(0 = 没动)
+// 备注信息     每帧独立, 无状态. 判据只有两条: 左右两侧都出现 >= JUMP_PX 的行跳变,
+//              参照行上方是双边实测. 填法: 把参照行的左右边线竖直复制下去, 标 EXTRAPOLATED.
+//              2026-12-10 实测(16:22 真十字): maxdL 11~28, maxdR 27~39; 68% 像素 >=250(过曝,
+//              但台阶还在, 只是 15 px 的门槛才抓得住).
+//-------------------------------------------------------------------------------------------------------------------
+#if (TRACK_CROSS_FILL_EN > 0)
+uint8 track_cross_fill_mode = 0;
+static uint8 track_cross_fill_hold = 0;         // 触发后继续补的帧数
+static int16 track_cross_fill_lo   = 0;         // 保持的行区间
+static int16 track_cross_fill_hi   = 0;
+static int16 track_cross_fill_k[2];             // 保持: 两侧斜率
+static int16 track_cross_fill_x[2];             // 保持: 两侧基点 x
+static int16 track_cross_fill_y[2];             // 保持: 两侧基点 y
+static uint8 track_cross_fill_has[2];           // 保持: 该侧是否有效
+static int16 track_cross_fill_k_last[2];        // 上一帧用过的斜率(帧间限幅用)
+
+static uint8 track_cross_row_ok (int16 y, uint8 side)
+{
+    if((y < 0) || (y >= (int16)TRACK_H)) { return 0; }
+    if(0 == track_edge_valid[(uint8)y])  { return 0; }
+    if(0U == side)
+    {
+        return (uint8)((TRACK_EDGE_MEASURED == track_left_src[(uint8)y]) ? 1U : 0U);
+    }
+    return (uint8)((TRACK_EDGE_MEASURED == track_right_src[(uint8)y]) ? 1U : 0U);
+}
+
+static int16 track_cross_edge_x (int16 y, uint8 side)
+{
+    return (int16)((0U == side) ? track_left[(uint8)y] : track_right[(uint8)y]);
+}
+
+/* 脚下窗口里该侧的最小二乘: 斜率(px/行 x1000) + 基点(y_ref, x_ref) */
+static uint8 track_cross_foot_line (uint8 side, int16 *k_out, int16 *y_ref, int16 *x_ref)
+{
+    int16 y;
+    int16 n = 0;
+    int16 y_last = -1;
+    int32 sy = 0;
+    int32 sx = 0;
+    int32 syy = 0;
+    int32 sxy = 0;
+
+    for(y = (int16)TRACK_CROSS_FILL_FOOT_LO; y <= (int16)TRACK_CROSS_FILL_FOOT_HI; y ++)
+    {
+        int32 x;
+
+        if(0 == track_cross_row_ok(y, side)) { continue; }
+        x = (int32)track_cross_edge_x(y, side);
+        sy  += (int32)y;
+        sx  += x;
+        syy += (int32)y * (int32)y;
+        sxy += (int32)y * x;
+        n ++;
+        y_last = y;
+    }
+    if(n < (int16)TRACK_CROSS_FILL_FOOT_MIN) { return 0; }
+
+    {
+        int32 den = (int32)n * syy - sy * sy;
+        int16 k0;
+
+        if(0 == den) { return 0; }
+        k0 = (int16)(((int32)n * sxy - sy * sx) * 1000 / den);
+
+        /* 2026-12-10: 剔野点再拟合一次 —— 脚下边线偶尔会抖成锯齿(实测残差 7 px),
+         * 那一次拟合出来的斜率能差 0.3 px/行, 补出来就是歪的. */
+        {
+            int16 y2;
+            int16 n2 = 0;
+            int32 sy2 = 0;
+            int32 sx2 = 0;
+            int32 syy2 = 0;
+            int32 sxy2 = 0;
+
+            for(y2 = (int16)TRACK_CROSS_FILL_FOOT_LO; y2 <= (int16)TRACK_CROSS_FILL_FOOT_HI; y2 ++)
+            {
+                int32 x2;
+                float pred;
+                float res;
+
+                if(0 == track_cross_row_ok(y2, side)) { continue; }
+                x2   = (int32)track_cross_edge_x(y2, side);
+                pred = (float)x2;      /* 占位, 下面用线性预测算残差 */
+                pred = (float)((float)k0 / 1000.0f * (float)y2) + (float)sx / (float)n
+                     - (float)k0 / 1000.0f * (float)sy / (float)n;
+                res  = (float)x2 - pred;
+                if(res < 0.0f) { res = -res; }
+                if(res > (float)TRACK_CROSS_FILL_RESID_MAX) { continue; }
+
+                sy2  += (int32)y2;
+                sx2  += x2;
+                syy2 += (int32)y2 * (int32)y2;
+                sxy2 += (int32)y2 * x2;
+                n2   ++;
+            }
+            if(n2 >= (int16)TRACK_CROSS_FILL_FOOT_MIN)
+            {
+                int32 den2 = (int32)n2 * syy2 - sy2 * sy2;
+
+                if(0 != den2)
+                {
+                    k0 = (int16)(((int32)n2 * sxy2 - sy2 * sx2) * 1000 / den2);
+                }
+            }
+        }
+        *k_out = k0;
+    }
+    if(*k_out >  (int16)TRACK_CROSS_FILL_SLOPE_MAX) { *k_out =  (int16)TRACK_CROSS_FILL_SLOPE_MAX; }
+    if(*k_out < -(int16)TRACK_CROSS_FILL_SLOPE_MAX) { *k_out = -(int16)TRACK_CROSS_FILL_SLOPE_MAX; }
+
+    /* 2026-12-10: 斜率不会一帧跳 0.3 px/行. 与上次用过的值比对, 每帧最多走 KSTEP_MAX. */
+    {
+        int16 dk = (int16)(*k_out - track_cross_fill_k_last[side]);
+
+        if(dk >  (int16)TRACK_CROSS_FILL_KSTEP_MAX) { *k_out = (int16)(track_cross_fill_k_last[side] + (int16)TRACK_CROSS_FILL_KSTEP_MAX); }
+        if(dk < -(int16)TRACK_CROSS_FILL_KSTEP_MAX) { *k_out = (int16)(track_cross_fill_k_last[side] - (int16)TRACK_CROSS_FILL_KSTEP_MAX); }
+    }
+
+    *y_ref = y_last;
+    *x_ref = (int16)track_cross_edge_x(y_last, side);
+    (void)sx;
+    return 1;
+}
+
+static uint8 track_cross_fill_edges (void)
+{
+    int16 y;
+    int16 run_lo;
+    int16 run_hi;
+    int16 k_foot[2];
+    int16 y_foot[2];
+    int16 x_foot[2];
+    uint8 has_foot[2];
+    uint8 side;
+    uint8 rows = 0;
+
+    track_cross_fill_rows = 0;
+    track_cross_fill_mode = 0;
+
+    /* 环岛里一律不补 */
+    if(0 != element_ref_ring_active()) { track_cross_fill_hold = 0; return 0; }
+    /* 2026-12-10: 没看到对面拐点就不补 —— 之前乱补的根就在这里 */
+    if(0U == track_far_pair) { track_cross_fill_hold = 0; return 0; }
+    if((track_dev > (int16)TRACK_CROSS_FILL_DEV_MAX) ||
+       (track_dev < -(int16)TRACK_CROSS_FILL_DEV_MAX)) { track_cross_fill_hold = 0; return 0; }
+
+    /* 保持: 触发后 8 帧内按同一组直线继续补同一段 */
+    if(0U != track_cross_fill_hold)
+    {
+        for(side = 0U; side < 2U; side ++)
+        {
+            int16 yy;
+
+            if(0 == track_cross_fill_has[side]) { continue; }
+            for(yy = track_cross_fill_lo; yy <= track_cross_fill_hi; yy ++)
+            {
+                int32 x = (int32)track_cross_fill_x[side]
+                        + ((int32)track_cross_fill_k[side] * ((int32)yy - (int32)track_cross_fill_y[side])) / 1000;
+
+                if(x < 0)             { x = 0; }
+                if(x > (TRACK_W - 1)) { x = (TRACK_W - 1); }
+                if(0U == side)
+                {
+                    track_left[(uint8)yy]      = (uint8)x;
+                    track_left_src[(uint8)yy]  = TRACK_EDGE_EXTRAPOLATED;
+                }
+                else
+                {
+                    track_right[(uint8)yy]     = (uint8)x;
+                    track_right_src[(uint8)yy] = TRACK_EDGE_EXTRAPOLATED;
+                }
+                track_edge_valid[(uint8)yy] = 1;
+                rows ++;
+            }
+        }
+        track_cross_fill_hold --;
+        if(rows >= (uint8)TRACK_CROSS_FILL_GAP_MIN)
+        {
+            track_cross_fill_mode = 1U;
+            track_cross_fill_rows = rows;
+            return rows;
+        }
+        track_cross_fill_hold = 0;
+    }
+
+    /* 1) 两侧各自的脚下斜率(方向) */
+    for(side = 0U; side < 2U; side ++)
+    {
+        has_foot[side] = track_cross_foot_line(side, &k_foot[side], &y_foot[side], &x_foot[side]);
+    }
+    if((0 == has_foot[0]) && (0 == has_foot[1])) { return 0; }
+
+    /* 2026-12-10: 只在**控制行两侧都没有实测**时补 —— 单侧丢线在弯道里是常态,
+     * 循迹能用"单边实测 + 半宽"糊过去, 补了反而把它搅乱. */
+    {
+        int16 la = (int16)track_lookahead_row;
+
+        if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
+        if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
+        if((0 != track_cross_row_ok(la, 0U)) || (0 != track_cross_row_ok(la, 1U))) { return 0; }
+    }
+
+    /* 2) 逐侧找连续丢线段, 用脚下斜率延长补上 */
+    for(side = 0U; side < 2U; side ++)
+    {
+        if(0 == has_foot[side]) { continue; }
+
+        y = (int16)TRACK_CROSS_FILL_ROW_HI;
+        while(y >= (int16)TRACK_CROSS_FILL_ROW_LO)
+        {
+            if(0 != track_cross_row_ok(y, side)) { y --; continue; }
+
+            run_hi = y;
+            run_lo = y;
+            while((run_lo > (int16)TRACK_CROSS_FILL_ROW_LO) &&
+                  (0 == track_cross_row_ok((int16)(run_lo - 1), side)))
+            {
+                run_lo --;
+            }
+            y = (int16)run_lo - 1;
+
+            if((run_hi - run_lo + 1) < (int16)TRACK_CROSS_FILL_GAP_MIN) { continue; }
+            {
+                int16 la2 = (int16)track_lookahead_row;
+                if(la2 < (int16)TRACK_LOOKAHEAD_MIN) { la2 = (int16)TRACK_LOOKAHEAD_MIN; }
+                if(la2 > (int16)TRACK_LOOKAHEAD_MAX) { la2 = (int16)TRACK_LOOKAHEAD_MAX; }
+                if((run_lo > la2) || (run_hi < la2)) { continue; }   /* 不盖控制行的段不补 */
+            }
+
+            /* 起点: 段下方(靠车)那一行的实测; 没有就用段上方那一行 */
+            {
+                int16 y_base = -1;
+                int16 x_base = 0;
+
+                if((run_hi + 1) <= (int16)TRACK_CROSS_FILL_FOOT_HI)
+                {
+                    if(0 != track_cross_row_ok((int16)(run_hi + 1), side))
+                    {
+                        y_base = (int16)(run_hi + 1);
+                        x_base = track_cross_edge_x(y_base, side);
+                    }
+                }
+                if((y_base < 0) && ((run_lo - 1) >= (int16)TRACK_CROSS_FILL_ROW_LO))
+                {
+                    if(0 != track_cross_row_ok((int16)(run_lo - 1), side))
+                    {
+                        y_base = (int16)(run_lo - 1);
+                        x_base = track_cross_edge_x(y_base, side);
+                    }
+                }
+                if(y_base < 0) { continue; }
+
+                {
+                    int16 yy;
+                    int16 lo_fill = run_lo;
+
+                    /* 2026-12-10: 只补锚点上方 EXTEND_MAX 行 —— 再远就是拿 0.6 px/行 的斜率
+                     * 外推几十行, 横向误差直接几十像素, 补出来必然是歪的. */
+                    if(lo_fill < (int16)(y_base - (int16)TRACK_CROSS_FILL_EXTEND_MAX))
+                    {
+                        lo_fill = (int16)(y_base - (int16)TRACK_CROSS_FILL_EXTEND_MAX);
+                    }
+
+                    for(yy = lo_fill; yy <= run_hi; yy ++)
+                    {
+                        int32 x = (int32)x_base
+                                + ((int32)k_foot[side] * ((int32)yy - (int32)y_base)) / 1000;
+
+                        if(x < 0)             { x = 0; }
+                        if(x > (TRACK_W - 1)) { x = (TRACK_W - 1); }
+
+                        if(0U == side)
+                        {
+                            track_left[(uint8)yy]      = (uint8)x;
+                            track_left_src[(uint8)yy]  = TRACK_EDGE_EXTRAPOLATED;
+                        }
+                        else
+                        {
+                            track_right[(uint8)yy]     = (uint8)x;
+                            track_right_src[(uint8)yy] = TRACK_EDGE_EXTRAPOLATED;
+                        }
+                        track_edge_valid[(uint8)yy] = 1;
+                        rows ++;
+                    }
+                    track_cross_fill_mode = 1U;
+                }
+            }
+        }
+    }
+
+    if(rows < (uint8)TRACK_CROSS_FILL_GAP_MIN) { return 0; }
+
+    /* 记下来, 之后 8 帧照着补(治触发碎成 2~4 帧) */
+    track_cross_fill_lo = (int16)TRACK_CROSS_FILL_ROW_LO;
+    track_cross_fill_hi = (int16)TRACK_CROSS_FILL_ROW_HI;
+    for(side = 0U; side < 2U; side ++)
+    {
+        track_cross_fill_has[side] = has_foot[side];
+        track_cross_fill_k[side]   = k_foot[side];
+        track_cross_fill_y[side]   = y_foot[side];
+        track_cross_fill_x[side]   = x_foot[side];
+    }
+    track_cross_fill_hold = 8U;
+    track_cross_fill_k_last[0] = k_foot[0];
+    track_cross_fill_k_last[1] = k_foot[1];
+
+    track_cross_fill_rows = rows;
+    return rows;
+}
+#endif
+
+
+//-------------------------------------------------------------------------------------------------------------------
 // 函数简介     逐行分类 + 找白带 + 数上下方车道行（必须在 track_complete() 之前跑）
 // 备注信息     白带 = [20,104] 内连续的白带行；从近端往远端找第一段够长的。
 //              两个车道行计数决定"车还在外面"（下方）和"对面那条路看得见"（上方）——
@@ -3042,7 +3430,23 @@ static uint8 track_cross_lock_line (void)
             break;
         }
     }
-    if(x_la < 0) { return 0; }                                  /* 前瞻行附近没有可信车道行: 不接管 */
+    /* 2026-12-10: 车已经骑在带上时, 前瞻行本身就在白带里, 附近找不到车道行.
+     * 这时候**不要**去带子远沿上方找锚点 —— 那边 y0 只有 20 出头, 分母 (y0+27) 太小,
+     * x0 离中线 16 px 就能把斜率放大到 340, 推回前瞻行 mid 变成 30~40, dev -60, 车就歪.
+     * 沿用当前 dev: x(la) = 94 + dev, s = dev*1000/(la+27). 这就是"保持当前偏移直着走",
+     * dev 已被 TRACK_CROSS_DEV_MAX 限在 ±25, 斜率天然 <= 0.3 px/行. */
+    if(x_la < 0)
+    {
+        int16 d;
+
+        d = track_dev;
+        if(d >  (int16)TRACK_CROSS_DEV_MAX) { d =  (int16)TRACK_CROSS_DEV_MAX; }
+        if(d < -(int16)TRACK_CROSS_DEV_MAX) { d = -(int16)TRACK_CROSS_DEV_MAX; }
+        x_la = (int16)((TRACK_W / 2) + d);
+        la   = (int16)track_lookahead_row;
+        if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
+        if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
+    }
 
     /* 直线车道在图像里必须过消失点，斜率由锚点唯一决定：
        s = (x_la - 图像中心) / (la - v_vp)。相机与车道平行时这是精确的。
@@ -3127,8 +3531,11 @@ static void track_cross_process (void)
     if(la < (int16)TRACK_LOOKAHEAD_MIN) { la = (int16)TRACK_LOOKAHEAD_MIN; }
     if(la > (int16)TRACK_LOOKAHEAD_MAX) { la = (int16)TRACK_LOOKAHEAD_MAX; }
 
-    if((0 != track_cross_gap_len) &&
-       ((int16)track_cross_gap_hi <= la) && (la <= (int16)track_cross_gap_lo))
+    /* 2026-12-10 (base 24 适配): "压到车跟前" = 带子近沿(gap_lo)到前瞻行或更低.
+     * V5.19 要求带子正好盖住前瞻行(gap_hi <= la <= gap_lo); 40 ms 一帧、0.48 m/s,
+     * 带子扫过前瞻行只有两三帧, 那条经常不成立 -> covered 恒 0 -> 800 ms abort,
+     * 锁线收在十字正中间, 后半段没线, 车直冲出去. */
+    if((0 != track_cross_gap_len) && ((int16)track_cross_gap_lo >= la))
     {
         covers_la = 1;
     }
@@ -3155,12 +3562,26 @@ static void track_cross_process (void)
                 track_cross_confirm = 0;
                 break;
             }
-            if((0 != track_cross_gap_len) &&
-               (track_cross_gap_len   >= (uint8)TRACK_CROSS_BAND_MIN_ROWS) &&
-               (track_cross_lane_below >= (uint8)TRACK_CROSS_LANE_MIN) &&
-               (track_cross_lane_above >= (uint8)TRACK_CROSS_LANE_MIN) &&
-               (track_cross_gap_lo     >= (uint8)TRACK_CROSS_NEAR_GATE) &&
-               (0 == track_overexposed))
+            /* 2026-12-10 回退: 远端豁免"带上车道行"这条被现场数据否掉了 ——
+             * 16:22 那一圈 12 个 XC 里 9 个是 lane_above=0 的远端误触(gap_lo 37~47,
+             * gap_hi 20, 锁线斜率 +197/+232/+465/-581), 它们把 dev 钉在原地,
+             * 车在弯道上不转 -> 就是"直行过了但很丑". 带回 V5.19 的带上车道行要求. */
+            /* 形状一(V5.19): 薄白带, 上下都有车道行.
+             * 形状二(2026-12-10 按实测加): 车已经骑在带上 —— gap_lo 顶到窗口下沿,
+             *   带子远沿上方仍是正常车道行, 宽度模型还成立, dev 不大.
+             *   实测 87 个白带帧里形状一只出现 1 帧, 形状二有 3 帧并且持续 5~10 帧. */
+            if((0 == track_overexposed) &&
+               (((0 != track_cross_gap_len) &&
+                 (track_cross_gap_len   >= (uint8)TRACK_CROSS_BAND_MIN_ROWS) &&
+                 (track_cross_lane_below >= (uint8)TRACK_CROSS_LANE_MIN) &&
+                 (track_cross_lane_above >= (uint8)TRACK_CROSS_LANE_MIN) &&
+                 (track_cross_gap_lo     >= (uint8)TRACK_CROSS_NEAR_GATE)) ||
+                ((0 != track_cross_gap_len) &&
+                 (track_cross_gap_lo     >= (uint8)TRACK_CROSS_ON_BAND_ROW) &&
+                 (track_cross_lane_above >= (uint8)TRACK_CROSS_ON_BAND_ABOVE) &&
+                 (track_debug_w_fit      >= (uint8)TRACK_CROSS_ON_BAND_WFIT))) &&
+               (track_dev <= (int16)TRACK_CROSS_DEV_MAX) &&
+               (track_dev >= -(int16)TRACK_CROSS_DEV_MAX))
             {
                 track_cross_confirm ++;
                 if(track_cross_confirm >= (uint8)TRACK_CROSS_CONFIRM_FRAMES)
@@ -3272,7 +3693,15 @@ static void track_cross_process (void)
                 if(k > (uint8)TRACK_CROSS_BLEND_FRAMES) { k = (uint8)TRACK_CROSS_BLEND_FRAMES; }
                 for(y = (int16)track_cross_lock_lo; y >= 0; y --)
                 {
-                    int32 elem = (int32)track_cross_line_x(y);
+                    int32 elem;
+                    /* 2026-12-10 (base 24 适配): 16 帧斜坡 = 30 cm, 出十字之后
+                     * 循迹早就测到线了, 斜坡却还在按锁线写. 实测行一律不覆盖. */
+                    if((TRACK_MID_BOTH_MEASURED   == track_mid_src[(uint8)y]) ||
+                       (TRACK_MID_SINGLE_ESTIMATED == track_mid_src[(uint8)y]))
+                    {
+                        continue;
+                    }
+                    elem = (int32)track_cross_line_x(y);
                     int32 base = (int32)track_mid_fixed[y];
                     int32 out  = (elem * (int32)((uint8)TRACK_CROSS_BLEND_FRAMES - k))
                                + (base * (int32)k);
@@ -3343,6 +3772,9 @@ void track_process (void)
                                 (track_dark_pct < TRACK_OVER_DARK_PCT));
 
     track_edges();
+#if (TRACK_CROSS_FILL_EN > 0)
+    track_cross_fill_edges();                   /* 2026-12-10: 找拐点 + 补边线(拉满) */
+#endif
     track_cross_scan();                         // V5.7: 十字几何扫描. 必须在 track_complete() 之前 ——
                                                 //   补线会把"断线"改写成 EXTRAPOLATED, 那之后就没法区分
                                                 //   "道路张开"和"算法自己补出来的边线"了.
