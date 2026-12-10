@@ -357,6 +357,12 @@ static void Ring_Set_State (uint8 state)
 /* 参考 Ring_Clear_State()（Camera.c:711-734）：清状态 + 出环冷却 50 帧 */
 static void Ring_Clear_State (void)
 {
+    /* [V5.60] 只有**跑到出环段**的这一圈才算用掉一次额度。
+     * 2026-12-10 20:54 一个 bl=14 的半口假锁定把第 2 次额度消耗掉, 之后整层关闭。 */
+    if((s_ring_phase >= (uint8)EREF_RING_EXIT1) && (0U == s_ring_lockout))
+    {
+        Ring_Note_Use();
+    }
 #if EREF_LOG_ENABLE
     printf("RCLR,%lu,%d,%d\r\n", (unsigned long)system_tick_ms, (int)s_ring_phase, (int)s_rings);
 #endif
@@ -1662,7 +1668,6 @@ static void Element_Judgment_Left_Rings (void)
     {
         s_left_ok_frames = 0U;
         s_rings = 1;
-        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1704,7 +1709,6 @@ static void Element_Judgment_Right_Rings (void)
     {
         s_right_ok_frames = 0U;
         s_rings = 2;
-        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1999,12 +2003,10 @@ void element_ref_ring_force (int8 dir)
     if(dir > 0)
     {
         s_rings = 2;
-        Ring_Note_Use();                    /* [V5.57] */
     }
     else if(dir < 0)
     {
         s_rings = 1;
-        Ring_Note_Use();                    /* [V5.57] */
     }
     else
     {
