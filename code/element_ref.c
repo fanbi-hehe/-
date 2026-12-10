@@ -1653,7 +1653,7 @@ static void Element_Judgment_Right_Rings (void)
         return;
     }
     if(s_right_ok_frames < 255U) { s_right_ok_frames ++; }
-    if(s_right_ok_frames >= EREF_LOCK_CONFIRM_FRAMES)
+    if(s_right_ok_frames >= EREF_LOCK_CONFIRM_FRAMES_R)   /* [V5.47] ÓÒ»· 10 -> 6 */
     {
         s_right_ok_frames = 0U;
         s_rings = 2;

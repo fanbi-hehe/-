@@ -83,6 +83,10 @@
 #define EREF_VERSION_STR       "V5.32"
 
 #define EREF_LOG_DIV           (4U)
+/* [V5.47] 右环单独的确认帧数: 10 -> 6。
+ * 2026-12-10 12:02 那批帧: 右环判据连续全过最多 6 帧(65..70), 71 帧又 jR<2, 10 帧永远凑不满
+ * -> 整趟 0 个窗口, 表现就是"看运气"。左环条件连续成立, 仍用 10U。 */
+#define EREF_LOCK_CONFIRM_FRAMES_R 6U
 #define EREF_LOCK_CONFIRM_FRAMES 10U                /* [2026-12-03] 入口判据要连续成立这么多帧才真锁定: S 弯顶点只是短暂丢线, 环岛入口能丢好几米 */
 #define EREF_ENTRY_OTHER_LOST_MAX 10                /* [2026-12-03 实车数据] 环岛入口"对侧"带内丢线上限: 环岛是单侧丢线(24/7), 十字是两侧对称丢线(37/43) -> 用它对侧<=10 把十字挡掉 */
 #define EREF_ENTRY_LOST_TOL        18               /* [V5.42] 8 -> 18. 实车(12-10 四版对比):
