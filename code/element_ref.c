@@ -357,12 +357,6 @@ static void Ring_Set_State (uint8 state)
 /* 参考 Ring_Clear_State()（Camera.c:711-734）：清状态 + 出环冷却 50 帧 */
 static void Ring_Clear_State (void)
 {
-    /* [V5.60] 只有**跑到出环段**的这一圈才算用掉一次额度。
-     * 2026-12-10 20:54 一个 bl=14 的半口假锁定把第 2 次额度消耗掉, 之后整层关闭。 */
-    if((s_ring_phase >= (uint8)EREF_RING_EXIT1) && (0U == s_ring_lockout))
-    {
-        Ring_Note_Use();
-    }
 #if EREF_LOG_ENABLE
     printf("RCLR,%lu,%d,%d\r\n", (unsigned long)system_tick_ms, (int)s_ring_phase, (int)s_rings);
 #endif
@@ -1327,7 +1321,7 @@ static void Ring_State_Update (void)
                且本侧开口已重新张开(丢线回到接近峰值), 才是前面那个入环口 -> 拐.
                没掠过近口就出现深拐点 = 锁定时车头已经贴着出环口, 不拐, 继续等前面那个口. */
             if((s_ring_state_frames >= 1U)
-               && ((valley_row > EREF_ENTRY_VALLEY_ROW)
+               && ((valley_row > 68)
                    || ((s_ring_prev_valley_row >= 0)
                        && ((s_ring_prev_valley_row - valley_row) > 6))))
             {
@@ -1359,7 +1353,7 @@ static void Ring_State_Update (void)
             s_ring_entry_corner_row = valley_row;
             s_ring_entry_corner_col = valley_col;
         }
-        if((s_ring_state_frames >= (uint16)EREF_RING_ENTRY_MIN_FRAMES) && (s_ring_entry_corner_row >= 0))
+        if((s_ring_state_frames >= 14U) && (s_ring_entry_corner_row >= 0))
         {
             if((valley_row >= 0) && (s_ring_prev_valley_row >= 0)
                && (((valley_row - s_ring_prev_valley_row) > 40)
@@ -1396,8 +1390,7 @@ static void Ring_State_Update (void)
             &s_ring_exit1_corner2_row, &s_ring_exit1_corner2_col, &s_ring_exit2_miss_frames);
 
         /* [V5.44] 角点判据要过了最短 INSIDE 时长才认(右环实测 25 帧就被它提前兑现) */
-        if((s_ring_state_frames >= (uint16)((2 == s_rings) ? EREF_RING_INSIDE_MIN_FRAMES_R
-                                                          : EREF_RING_INSIDE_MIN_FRAMES_L))
+        if((s_ring_state_frames >= EREF_RING_INSIDE_MIN_FRAMES)
            && (s_ring_exit1_corner1_row >= 0) && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit1_miss_frames <= EREF_EXIT_POINT_HOLD)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
@@ -1411,8 +1404,7 @@ static void Ring_State_Update (void)
            这是"路真开了"的物理标志, 比参考实现的"先收后放"角点稳得多(那张判据 340~365 帧 0 命中)。
            INSIDE 里命中就认作到出环口, 交给 EXIT1(+100)/EXIT2(+50) 拐出去。 */
         /* [V5.44] 白带判据同样要过最短时长 */
-        if((s_ring_state_frames >= (uint16)((2 == s_rings) ? EREF_RING_INSIDE_MIN_FRAMES_R
-                                                          : EREF_RING_INSIDE_MIN_FRAMES_L))
+        if((s_ring_state_frames >= EREF_RING_INSIDE_MIN_FRAMES)
            && (track_open_rows >= (uint16)EREF_RING_INSIDE_MOUTH_OPEN))
         {
             if(s_ring_inside_mouth_frames < 255U) { s_ring_inside_mouth_frames ++; }
@@ -1668,6 +1660,7 @@ static void Element_Judgment_Left_Rings (void)
     {
         s_left_ok_frames = 0U;
         s_rings = 1;
+        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1709,6 +1702,7 @@ static void Element_Judgment_Right_Rings (void)
     {
         s_right_ok_frames = 0U;
         s_rings = 2;
+        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -2003,10 +1997,12 @@ void element_ref_ring_force (int8 dir)
     if(dir > 0)
     {
         s_rings = 2;
+        Ring_Note_Use();                    /* [V5.57] */
     }
     else if(dir < 0)
     {
         s_rings = 1;
+        Ring_Note_Use();                    /* [V5.57] */
     }
     else
     {

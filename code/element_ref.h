@@ -93,10 +93,6 @@
 #define EREF_LOCK_CONFIRM_FRAMES_R 6U
 #define EREF_LOCK_CONFIRM_FRAMES 10U                /* [2026-12-03] 入口判据要连续成立这么多帧才真锁定: S 弯顶点只是短暂丢线, 环岛入口能丢好几米 */
 #define EREF_ENTRY_OTHER_LOST_MAX 10                /* [2026-12-03 实车数据] 环岛入口"对侧"带内丢线上限: 环岛是单侧丢线(24/7), 十字是两侧对称丢线(37/43) -> 用它对侧<=10 把十字挡掉 */
-/* [V5.58] APPROACH 入口判据里 valley 行号的门槛。参考实现是 >68(按它自己的机位),
- * 但 2026-12-10 20:29 这条左环的 valley 一直停在 60 -> 卡在 APPROACH 220 帧进不去。
- * 实测我们这条赛道环口 valley 落在 55~65。 */
-#define EREF_ENTRY_VALLEY_ROW      55
 #define EREF_ENTRY_LOST_TOL        18               /* [V5.42] 8 -> 18. 实车(12-10 四版对比):
                                                      * 进了 ENTRY 的窗口本侧丢线都升到 61(饱和);
                                                      * 没进的只到 25~28 / 39~42, 而峰值在锁定那几帧就到 56~58,
@@ -176,24 +172,11 @@
 #define EREF_RING_CONFIRM_MAX_FRAMES  30U           /* 30 帧(0.6 s)还找不到谷底 -> 放弃这次锁定(多半是出环口/假入口) */
 #define EREF_RING_APPROACH_MAX_FRAMES 220U          /* [V5.19] APPROACH 超时 4.4 s(150->220): 现在要等“掠过近口后近口重开”,
                                                        base 14 慢速时 20:14 右环那次的 132 帧会变成 ~170 帧 */
-/* [V5.61] ENTRY 最短帧数: 入环偏置 ±100 至少要作用这么久。
- * 2026-12-10 20:54 左环 ENTRY 只有 14 帧(0.28 s), 车没拐进去。 */
-#define EREF_RING_ENTRY_MIN_FRAMES    65U   /* 2026-12-10 20:5x 算过账:
-                                                  * base 12.6 -> 0.25 m/s; ratio 0.10 对应 R≈0.75 m
-                                                  * -> 偏航率 ≈19 deg/s. ENTRY 只有 14 帧(0.28 s) = 5 deg,
-                                                  * 30 帧 = 11 deg, 而进环需 20~30 deg -> 至少要 1.2~1.5 s.
-                                                  * 跑通的环岛 ENTRY 实测 47~78 帧, 所以取 65. */
 #define EREF_RING_ENTRY_MAX_FRAMES    2000U
 /* [V5.44] INSIDE 最短帧数: 过关口太快的"出环判据"一律不认。
  * 2026-12-10 11:53 右环 INSIDE 只有 25 / 42 帧(左环 107 / 229): 锁上了、也进了 ENTRY,
  * 但半秒就被 Ring_Find_Exit1_Corners / RXM 判成出环口, 车只"点了一下头". */
-/* [V5.59] INSIDE 最短帧数按方向分开。2026-12-10 20:42 那趟:
- *   右环 INSIDE 295~384 帧(5.9~7.7 s) 正常;
- *   左环只有 81~207 帧(1.6~4.1 s), 而且整趟没有一条 RXM —— 是角点判据在 70 帧闸门
- *   一开就命中, 车提前出环。 */
-#define EREF_RING_INSIDE_MIN_FRAMES_L 180U
-#define EREF_RING_INSIDE_MIN_FRAMES_R  70U
-#define EREF_RING_INSIDE_MIN_FRAMES   EREF_RING_INSIDE_MIN_FRAMES_L   /* 兼容旧引用 */
+#define EREF_RING_INSIDE_MIN_FRAMES   70U
 #define EREF_RING_INSIDE_MAX_FRAMES   400U            /* [V5.22] 原来是 2000(等于没有兜底)。
                                                        2026-12-07/08 实车: 出环角点一帧没命中就一直绕岛
                                                        (左环 INSIDE 1453 帧 / 右环 1394 帧 = 29 s 还在转)。
