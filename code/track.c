@@ -97,6 +97,8 @@ static int16 track_wfol_trend_hold = 0;
 uint16 track_debug_w_a_milli = TRACK_W_A_DEFAULT;
 uint8  track_debug_w_fit     = 0;
 uint8  track_debug_w_valid   = 0;                   // V5.4.4: 本帧的 a 是否已被实帧确认(1=已确认)
+uint8  track_debug_gap_fill  = 0;                   /* 2026-12-10: 本帧空档补线补了几行 */
+uint8  track_debug_la_slide = 0;                  /* 2026-12-10: 本帧前瞻点往外滑了几行 */
 int16  track_debug_curv_d2   = 0;                   // V5.4.6: 三点二阶差分(px)
 uint8  track_debug_curv_ok   = 0;
 uint8  track_debug_curv_n    = 0;
@@ -843,6 +845,141 @@ static void track_fill_open_mid (void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     空档补线（两端双边锚点 + Hermite 连接）
+// 返回参数     void
+// 备注信息     见 track.h 里 TRACK_FILL_GAP_EN 的说明.
+//              只在"整行没有任何可用边"的连续行上动手, 上下两端都必须是双边实测锚点,
+//              否则不补(交给状态机的 HOLD / LOST 走, 不在观测层编数据).
+//-------------------------------------------------------------------------------------------------------------------
+static void track_fill_gap_mid (void)
+{
+#if (TRACK_FILL_GAP_EN > 0)
+    int16 y;
+
+    if(0 != track_overexposed)
+    {
+        return;                                     /* 过曝帧左右两边都是假的, 补出来必错 */
+    }
+
+    y = TRACK_ROI_TOP;
+    while(y < TRACK_H)
+    {
+        int16 y_up;
+        int16 y_dn;
+        int16 len;
+        int16 s_dn = 0;
+        int16 s_up = 0;
+        int16 yy;
+        uint16 w_up;
+        uint16 w_dn;
+        uint16 wm_up;
+        uint16 wm_dn;
+        float L;
+        float mid_dn;
+        float mid_up;
+        float d_dn;
+        float d_up;
+
+        if(0 != track_edge_valid[y])
+        {
+            y ++;
+            continue;                               /* 有效行, 不是洞 */
+        }
+
+        y_up = (int16)(y - 1);                      /* 洞的上锚点(更远那一侧) */
+        while((y < TRACK_H) && (0 == track_edge_valid[y]))
+        {
+            y ++;
+        }
+        y_dn = y;                                   /* 洞的下锚点(更近那一侧), 可能 == TRACK_H */
+
+        if((y_up < TRACK_ROI_TOP) || (y_dn >= TRACK_H))
+        {
+            continue;                               /* 洞顶或洞底没有锚点 */
+        }
+        if((TRACK_MID_BOTH_MEASURED != track_mid_src[y_up]) ||
+           (TRACK_MID_BOTH_MEASURED != track_mid_src[y_dn]))
+        {
+            continue;                               /* 锚点本身是单边/外推, 不可信, 不补 */
+        }
+
+        w_up  = (uint16)(track_right[y_up] - track_left[y_up]);
+        w_dn  = (uint16)(track_right[y_dn] - track_left[y_dn]);
+        wm_up = (uint16)track_half_width[y_up] * 2U;
+        wm_dn = (uint16)track_half_width[y_dn] * 2U;
+        if((wm_up > 0U) && (wm_dn > 0U) &&
+           (((uint32)w_up * 100U < (uint32)wm_up * (uint32)TRACK_FILL_GAP_ANCHOR_PCT) ||
+            ((uint32)w_dn * 100U < (uint32)wm_dn * (uint32)TRACK_FILL_GAP_ANCHOR_PCT)))
+        {
+            continue;                               /* 锚点只是残片, 不是正常赛道, 不补 */
+        }
+
+        len = (int16)(y_dn - y_up - 1);
+        if((len < (int16)TRACK_FILL_GAP_MIN_ROWS) || (len > (int16)TRACK_FILL_GAP_MAX_ROWS))
+        {
+            continue;
+        }
+
+        /* 斜率定义: s = mid[y-1] - mid[y], 即"y 每往远一行, 中线往哪边挪" */
+        if((y_dn + 1) < TRACK_H)
+        {
+            s_dn = (int16)((int16)track_mid_fixed[y_dn] - (int16)track_mid_fixed[y_dn + 1]);
+        }
+        if((y_up - 1) >= TRACK_ROI_TOP)
+        {
+            s_up = (int16)((int16)track_mid_fixed[y_up - 1] - (int16)track_mid_fixed[y_up]);
+        }
+        if(s_dn >  (int16)TRACK_FILL_GAP_SLOPE_MAX) { s_dn =  (int16)TRACK_FILL_GAP_SLOPE_MAX; }
+        if(s_dn < -(int16)TRACK_FILL_GAP_SLOPE_MAX) { s_dn = -(int16)TRACK_FILL_GAP_SLOPE_MAX; }
+        if(s_up >  (int16)TRACK_FILL_GAP_SLOPE_MAX) { s_up =  (int16)TRACK_FILL_GAP_SLOPE_MAX; }
+        if(s_up < -(int16)TRACK_FILL_GAP_SLOPE_MAX) { s_up = -(int16)TRACK_FILL_GAP_SLOPE_MAX; }
+
+        /* Hermite: t 从 0(在 y_dn) 走到 1(在 y_up), 两端都过点且过斜率 */
+        L       = (float)(y_dn - y_up);
+        mid_dn  = (float)track_mid_fixed[y_dn];
+        mid_up  = (float)track_mid_fixed[y_up];
+        d_dn    = L * (float)s_dn;
+        d_up    = L * (float)s_up;
+
+        for(yy = (int16)(y_up + 1); yy < y_dn; yy ++)
+        {
+            float t   = ((float)(y_dn - yy)) / L;
+            float t2  = t * t;
+            float t3  = t2 * t;
+            float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+            float h10 = t3 - 2.0f * t2 + t;
+            float h01 = -2.0f * t3 + 3.0f * t2;
+            float h11 = t3 - t2;
+            float m   = h00 * mid_dn + h10 * d_dn + h01 * mid_up + h11 * d_up;
+            uint8 hw  = track_half_width[yy];
+            int16 ml;
+
+            if(m < 0.0f)                 { m = 0.0f; }
+            if(m > (float)(TRACK_W - 1)) { m = (float)(TRACK_W - 1); }
+            ml = (int16)(m + 0.5f);
+
+            track_mid_fixed[yy] = (uint8)ml;
+            track_mid_src[yy]   = TRACK_MID_SINGLE_ESTIMATED;   /* 观察层当可信中线用 */
+            track_mid_filled[yy] = 1;                           /* 曲率/宽度模型不采信 */
+            track_edge_valid[yy] = 1;
+
+            /* 左右边线一并按模型半宽补上: 否则 track_fill_open_mid() 下一帧会拿
+             * 洞里残留的 0 当边界, uint16 相减回绕成"超宽行", 反过来又判成开口. */
+            if(ml - (int16)hw < 0)                       { track_left[yy]  = 0; }
+            else                                         { track_left[yy]  = (uint8)(ml - (int16)hw); }
+            if(ml + (int16)hw > (TRACK_W - 1))           { track_right[yy] = (uint8)(TRACK_W - 1); }
+            else                                         { track_right[yy] = (uint8)(ml + (int16)hw); }
+            track_left_src[yy]  = TRACK_EDGE_CLIPPED;
+            track_right_src[yy] = TRACK_EDGE_CLIPPED;
+            track_half_width[yy] = hw;
+
+            track_debug_gap_fill = (uint8)(track_debug_gap_fill + 1U);
+        }
+    }
+#endif
+}
+
 // 函数简介     单边补线（逐行宽度模型）
 // 返回参数     void
 // 备注信息     v5.4.2 用一个全局 w_est 铺满 120 行; v5.4.3 改成每行自己的期望宽度 w(y)。
@@ -903,6 +1040,10 @@ static void track_complete (void)
     }
 
     track_fill_open_mid();                          // V5.4.4 白天: 开口内中线补线
+#if (TRACK_FILL_GAP_EN > 0)
+    track_debug_gap_fill = 0;
+    track_fill_gap_mid();                           // 2026-12-10: 空档(黑缝/断线)补线
+#endif
 
     // 日志兼容: w_est 列改为"前瞻行的期望宽度"
     {
@@ -1466,6 +1607,7 @@ static uint8 track_sample_mid (int16 center, int16 *mid, int16 *half_width)
             *mid = track_mid_fixed[y1];
             *half_width = track_half_width[y1];
             track_sample_last_src = track_mid_src[y1];      // V5.4.2 诊断
+            track_debug_la_slide = 0;
             return 1;
         }
         if((d > 0) && (y2 >= TRACK_ROI_TOP) && (y2 < TRACK_H) && track_mid_observed((uint8)y2))
@@ -1473,9 +1615,62 @@ static uint8 track_sample_mid (int16 center, int16 *mid, int16 *half_width)
             *mid = track_mid_fixed[y2];
             *half_width = track_half_width[y2];
             track_sample_last_src = track_mid_src[y2];      // V5.4.2 诊断
+            track_debug_la_slide = 0;
             return 1;
         }
     }
+#if (TRACK_LA_SLIDE_MAX > 0)
+    /* 2026-12-10: 带内找不到就往外滑.
+     * 补线覆盖不到的帧(洞比 MAX_ROWS 还长 / 只有单侧锚点 / 洞顶洞底都不可信)靠这条兜底:
+     * 宁可拿远一行真实测到的中线, 也不要 la_src=0 时那个"保持上一帧"的假 dev.
+     * 两遍: 先只认双边实测, 再退一步认单边估计, 外推行永远不用. */
+    for(d = TRACK_CONTROL_BAND_HALF + 1; d <= TRACK_LA_SLIDE_MAX; d ++)
+    {
+        int16 y1 = center + d;
+        int16 y2 = center - d;
+
+        if((y1 < TRACK_H) &&
+           (TRACK_MID_BOTH_MEASURED == track_mid_src[y1]))
+        {
+            *mid = track_mid_fixed[y1];
+            *half_width = track_half_width[y1];
+            track_sample_last_src = track_mid_src[y1];
+            track_debug_la_slide = (uint8)d;
+            return 1;
+        }
+        if((y2 >= TRACK_ROI_TOP) &&
+           (TRACK_MID_BOTH_MEASURED == track_mid_src[y2]))
+        {
+            *mid = track_mid_fixed[y2];
+            *half_width = track_half_width[y2];
+            track_sample_last_src = track_mid_src[y2];
+            track_debug_la_slide = (uint8)d;
+            return 1;
+        }
+    }
+    for(d = TRACK_CONTROL_BAND_HALF + 1; d <= TRACK_LA_SLIDE_MAX; d ++)
+    {
+        int16 y1 = center + d;
+        int16 y2 = center - d;
+
+        if((y1 < TRACK_H) && (TRACK_MID_SINGLE_ESTIMATED == track_mid_src[y1]))
+        {
+            *mid = track_mid_fixed[y1];
+            *half_width = track_half_width[y1];
+            track_sample_last_src = track_mid_src[y1];
+            track_debug_la_slide = (uint8)d;
+            return 1;
+        }
+        if((y2 >= TRACK_ROI_TOP) && (TRACK_MID_SINGLE_ESTIMATED == track_mid_src[y2]))
+        {
+            *mid = track_mid_fixed[y2];
+            *half_width = track_half_width[y2];
+            track_sample_last_src = track_mid_src[y2];
+            track_debug_la_slide = (uint8)d;
+            return 1;
+        }
+    }
+#endif
     return 0;
 }
 
@@ -1962,11 +2157,17 @@ static void track_deviation (void)
          *   control_valid == 0  前瞻带里没有实测中线
          *   whiteout_rows  >= 8 整片白(把"跑飞了/全黑"排除: 那时白行是 0, 该走 LOST)
          * 再加 40 ms 连续确认, 单帧反光不生效. */
+        /* [V5.40] 环岛里不许"全白直行"：环岛口就是 control_valid==0 + 一大片白,
+         * 这条会把环岛里的 dev/trend 强行归零、状态钉成 NORMAL(2026-12-10 11:02 osc:
+         * dev=0 / la_src=0 / path=1 / open_rows=61), 车于是直着冲出环岛口。
+         * 十字仍然照旧(十字不在环岛窗口里)。 */
         if(((0 == track_control_valid) ||
             (track_whiteout_rows >= (uint8)TRACK_WHITE_STRAIGHT_ROWS)) &&
            (track_whiteout_rows >= (uint8)TRACK_WHITE_STRAIGHT_MIN_ROWS) &&
            (0 == track_overexposed) &&
-           (0 != track_has_valid_path))
+           (0 != track_has_valid_path) &&
+           (0 == element_ref_ring_active()) &&
+           (0U == element_ref_ring_candidate()))
         {
             uint32 held;
 

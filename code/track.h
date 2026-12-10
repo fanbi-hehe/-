@@ -136,7 +136,29 @@
 #define TRACK_OPEN_ROW_HI       (88)            // 判开口的行区间上界(近处, 模型宽 160 px); 20cm 机位是 64
 #define TRACK_OPEN_NEAR_ROW     (59)            // 记入 open_near 的行号门槛; 20cm 机位是 40
 #define TRACK_OPEN_WIDE_PCT     (125)           // 实测宽 >= 模型宽 *125% 判该行张开
-#define TRACK_FILL_OPEN_MIN_ROWS (4)            // V5.4.4 白天: 带内张开行 >= 此值才做"开口补线"
+#define TRACK_FILL_OPEN_MIN_ROWS (4)            // V5.4.4 白天: 带内张开行 >= 此值才做"开口补线"/* 2026-12-10: 空档补线(十字黑缝 / 断线 / 整段无实测边).
+ * 与上面"开口补线"的分工:
+ *   开口补线: 该行**还有边**, 只是太宽(整行白/弦长张开) -> 用近端锚点斜率一条直线外推;
+ *   空档补线: 该行**根本没有可用边**(edge_valid=0), 例如十字两条白路之间的黑缝、
+ *             水渍、反光断线. 这种行现在只能标成 EXTRAPOLATED, 中线不可用,
+ *             前瞻点落进去就是 la_src=0 的垃圾 dev.
+ * 做法: 取洞下方(近车)与上方(远车)两个**双边实测**锚点, 用 Hermite 插值
+ *       (过两端点 + 两端斜率)把中间接起来 —— 就是开源里说的"两点连线补线",
+ *       多了两端斜率约束, 弯里不会被抹直.
+ * 2026-12-10 实测: 10:51 那 637 帧里, la=59 有 8% 的帧正落在 20 行黑缝里
+ *       (y=52..72 整段无实测边, 洞里只剩 6 px 宽的残片), dev 从 -20 直接跳到 -68. */
+#define TRACK_FILL_GAP_EN         (0)   /* 2026-12-10: 1 -> 0. 空档补线是另一个线程在写的、还没验证过;
+                                         * 这次要测"环岛老方案", 不能掺它。要测它把这里改回 1 即可(代码原样保留). */   /* 1 = 开空档补线, 0 = 完全回到旧行为 */
+#define TRACK_FILL_GAP_MIN_ROWS   (2)   /* 洞 >= 这么多行才补(1 行的交给 la 滑动) */
+#define TRACK_FILL_GAP_MAX_ROWS   (34)  /* 洞超过这么多行不补: 透视上已经不是同一条路 */
+#define TRACK_FILL_GAP_SLOPE_MAX  (3)   /* 锚点斜率限幅(px/行), 与开口补线一致 */
+#define TRACK_FILL_GAP_ANCHOR_PCT (40)  /* 锚点行实测宽 >= 模型宽*40% 才算正常赛道锚点.
+                                         * 洞两侧常只剩 6 px 残片(反光/转角外侧), 那种行也标着
+                                         * 双边实测, 拿它当锚点会把 dev 补成 +-80 的假值.
+                                         * 实测 10:51 那 637 帧: 145 个洞里 48 个是这种残片锚点. */
+#define TRACK_LA_SLIDE_MAX        (10)  /* 前瞻点带内(+-TRACK_CONTROL_BAND_HALF)找不到时,
+                                         * 最多往外滑多少行; 0 = 关掉滑动 */
+
 
 extern uint8 track_open_rows;                   // band 内张开行数(含整行全白)
 extern uint8 track_open_near;                   // 其中位于 y >= TRACK_OPEN_NEAR_ROW 的行数
@@ -353,6 +375,8 @@ extern uint16 track_debug_w_est;                // V5.4.4 起: 前瞻行的期望宽度(p
 extern uint8  track_debug_la_src;               // 本帧   前瞻行中线的来源(TRACK_MID_xxx)
 extern uint16 track_debug_w_a_milli;            // 本帧实际使用的 a*1000
 extern uint8  track_debug_w_fit;                // 本帧拟合合格行占比(%), 0 = 本帧未更新
+extern uint8  track_debug_gap_fill;            /* 2026-12-10: 本帧空档补线补的行数 */
+extern uint8  track_debug_la_slide;           /* 2026-12-10: 本帧前瞻点往外滑了几行 */
 extern uint8  track_debug_w_valid;              // 1 = 本帧的 a 已被实帧确认; 0 = 仍在用默认 a
 // V5.4.6: 前瞻调度的曲率观测量(三点二阶差分, 见 track_curvature_scan)
 extern int16  track_debug_curv_d2;              // x'' 的离散二阶差分(px, 跨 3 个采样点 = 18.8 行), 有符号
