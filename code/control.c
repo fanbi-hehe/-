@@ -75,6 +75,7 @@ static uint8  ctrl_blind_frames = 0;       /* 已保持帧数 */
 static float  ctrl_blind_ratio  = 0.0f;    /* 盲区保持用的转向比 */
 static float  ctrl_blind_curv   = 0.0f;    /* 盲区保持用的曲率(ratio / 速度基准) */
 static uint8  ctrl_blind_lockout = 0;      /* 2026-12-10: 进过环岛就锁死, 按 r 才解 */
+static uint32 ctrl_cross_ms      = 0;      /* 2026-12-10: 最近一次盲区的时刻(十字限速用) */
 
 static float  ctrl_ratio_hist[32];         /* 最近 32 帧的视觉转向比 */
 static float  ctrl_curv_hist[32];          /* 最近 32 帧的"转向比/速度基准"= 曲率代理 */
@@ -89,6 +90,7 @@ static void ctrl_blind_reset (void)
     ctrl_blind_curv    = 0.0f;
     ctrl_blind_lockout = 0;
     ctrl_ratio_hist_n  = 0;
+    ctrl_cross_ms      = 0;
 }
 static float ctrl_trend_kp = CTRL_TREND_KP_DEFAULT;
 static float ctrl_trend_ff = CTRL_TREND_FF_DEFAULT;
@@ -972,6 +974,7 @@ void control_vision_update (void)
                 {
                     float tlag = ctrl_trend_lag_f;
                     float traw = (float)track_trend_lag;
+                    int8   rdir = element_ref_ring_dir();
 
                     if(tlag >  (float)CTRL_RING_TREND_CLAMP) { tlag =  (float)CTRL_RING_TREND_CLAMP; }
                     if(tlag < -(float)CTRL_RING_TREND_CLAMP) { tlag = -(float)CTRL_RING_TREND_CLAMP; }
@@ -981,6 +984,18 @@ void control_vision_update (void)
                                     ctrl_trend_kp * tlag +
                                     ctrl_trend_ff * traw +
                                     ctrl_curv_ff_term()) * ctrl_steer_sign;
+#if CTRL_RING_ONE_WAY
+                    /* [V5.55] 环岛里基础律不许往反方向打(左环往右/右环往左)。
+                     * 2026-12-10 19:55 左环 INSIDE: dev 翻正 +50 -> 命令 +130 -> 车直着出去。 */
+                    if(rdir > 0)
+                    {
+                        if(target_ratio < 0.0f) { target_ratio = 0.0f; }
+                    }
+                    else if(rdir < 0)
+                    {
+                        if(target_ratio > 0.0f) { target_ratio = 0.0f; }
+                    }
+#endif
                 }
             }
             else
@@ -1026,7 +1041,7 @@ void control_vision_update (void)
                 ctrl_blind_lockout = 1;
             }
 
-            if((0 != track_blind) && (0U == ctrl_blind_lockout))
+            if((0 != track_blind) && (0U == ctrl_blind_lockout) && (0U == track_far_pair))
             {
                 uint8 i;
                 uint8 n = (ctrl_ratio_hist_n > 32U) ? 32U : ctrl_ratio_hist_n;
@@ -1043,26 +1058,23 @@ void control_vision_update (void)
                      * 峰值又过度打舵. 取 32 帧(≈0.55 s)均值, 同时记录 min/max 看抖动. */
                     /* 2026-12-10(用户方案): 保持的是**曲率**(ratio/速度), 不是转向比.
                      * 盲区里按 κ*当前速度 给转向, 速度变了半径也不变; κ 再随时间衰减. */
-                    float abs_sum = 0.0f;
-                    float signed_sum = 0.0f;
-
                     for(i = 0U; i < n; i ++)
                     {
-                        float v = ctrl_curv_hist[i];
-                        signed_sum += v;
-                        abs_sum    += (v < 0.0f) ? -v : v;
+                        float v = ctrl_ratio_hist[i];
                         if(v < vmin) { vmin = v; }
                         if(v > vmax) { vmax = v; }
                     }
-                    if(n > 0U)
+                    /* 2026-12-10(用户要求): 直接照抄**进入前 12 帧(约 0.2 s)**的实际转向比.
+                     * 平均/幅值/符号折算在脉冲信号上都不稳, 之前两版分别是打多和打少. */
+                    if(n >= 12U)
                     {
-                        signed_sum = signed_sum / (float)n;
-                        abs_sum    = abs_sum / (float)n;
+                        sum = ctrl_ratio_hist[(ctrl_ratio_hist_n - 12U) & 31U];
                     }
-                    /* 2026-12-10: 脉冲信号取"幅值均值", 符号取均值的符号 ——
-                     * 带符号均值会被正负抵消成 0, 保持就形同没开. */
-                    sum = (signed_sum < 0.0f) ? -abs_sum : abs_sum;
-                    ctrl_blind_curv = sum;                       /* κ */
+                    else if(n > 0U)
+                    {
+                        sum = ctrl_ratio_hist[0];
+                    }
+                    ctrl_blind_curv = sum;                       /* 直接是 ratio */
                     ctrl_blind_ratio = sum * ((ctrl_base_out_f > 1.0f) ? ctrl_base_out_f : 1.0f);
                     printf("BLD,1,%d,%d,%d,%d,%u\r\n", (int)(sum * 1000.0f),
                            (int)(ctrl_turn_ratio * 1000.0f),
@@ -1070,15 +1082,15 @@ void control_vision_update (void)
                 }
                 if(ctrl_blind_frames < 200U) { ctrl_blind_frames ++; }
                 if(ctrl_blind_frames > 20U) { ctrl_blind_curv *= 0.98f; }   /* 曲率衰减 */
-                target_ratio = ctrl_blind_curv *
-                               ((ctrl_base_out_f > 1.0f) ? ctrl_base_out_f : 1.0f);
+                target_ratio = ctrl_blind_curv;      /* 现在是 ratio 本身, 不再乘速度 */
                 if(target_ratio >  0.35f) { target_ratio =  0.35f; }
                 if(target_ratio < -0.35f) { target_ratio = -0.35f; }
             }
             else if(0 != ctrl_blind_on)
             {
                 ctrl_blind_on = 0;
-                printf("BLD,0,%u\r\n", (unsigned)ctrl_blind_frames);
+                printf("BLD,%u,%u\r\n", (0U != track_far_pair) ? 2U : 0U,
+                       (unsigned)ctrl_blind_frames);   /* 2 = 看到对面拐点, 交回补线 */
             }
 #endif
 
@@ -1267,6 +1279,20 @@ void control_vision_update (void)
         }
     }
 #endif
+
+    /* 2026-12-10: 十字段限速 —— 盲区期间, 以及结束后 CTRL_CROSS_CAP_HOLD_MS 内,
+     * base 上限压到 CTRL_CROSS_BASE_CAP(20). 放在随速调度之后, 取 min 不叠加. */
+    {
+        if(0 != track_blind) { ctrl_cross_ms = now; }
+        if((0U != ctrl_cross_ms) && ((now - ctrl_cross_ms) < (uint32)CTRL_CROSS_CAP_HOLD_MS))
+        {
+            if(ctrl_base_f > (float)CTRL_CROSS_BASE_CAP)
+            {
+                ctrl_base_f = (float)CTRL_CROSS_BASE_CAP;
+                ctrl_plan_limit_reason = CTRL_LIMIT_ELEMENT;
+            }
+        }
+    }
 
     /* [V5.37] 记环岛窗口的下降沿, 给 LOST 宽限用 */
     {

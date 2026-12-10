@@ -71,6 +71,8 @@
  * 现场调: 串口 8 = +5%, 9 = -5%, 范围 60~160. */
 /* 2026-12-10: 宽度模型合格率低于阈值时, 最终转向按 CTRL_WFIT_SCALE_MILLI 缩放.
  * 离线三圈录像验证: P90 115→69‰, |turn|>=150‰ 4.6%→0.3%, 可信帧不受影响. */
+#define CTRL_CROSS_BASE_CAP      (20U)    /* 2026-12-10: 十字段 base 上限(≈0.40 m/s) */
+#define CTRL_CROSS_CAP_HOLD_MS   (600U)   /* 盲区结束后再压这么久 */
 #define CTRL_WFIT_SUPPRESS_PCT   (60U)    /* w_fit 低于此值 = 几何不可信 */
 #define CTRL_WFIT_SCALE_MILLI    (500U)   /* 不可信帧转向 ×0.5 */
 #define CTRL_STEER_SENS_DEFAULT (95U)     /* 2026-12-10: 用户现场调定的 95, 烧录后保持 */
@@ -162,6 +164,9 @@ uint16 control_get_steer_sens(void);
 /* [V5.53] 环岛窗口内 dev 每帧最多变化多少 px。2026-12-10 19:33 #1 右环环内 dev
  * 在 -56~+55 之间翻, 命令 -141~+282 来回甩(σ=110); 限到 6 让同一次翻号摊到 10+ 帧。 */
 #define CTRL_RING_DEV_STEP      (6)
+/* [V5.55] 环岛窗口内单向约束: 基础律不许往环的反方向打。
+ * 2026-12-10 19:55 左环 INSIDE 里 dev 翻成正 +50, 命令 +130 -> 车直着出去/往右。 */
+#define CTRL_RING_ONE_WAY       (1)
 /* [V5.37] 环岛窗口刚结束、视野还是 LOST 时的宽限(ms)。
  * 2026-12-08 22:54 右环: RECOVERY 清窗口后画面仍是整片白(path=LOST)、元素不 active,
  * LOST 分支按"停车"处理 -> base 150->0、轮速 ->0, 车停在出口。
