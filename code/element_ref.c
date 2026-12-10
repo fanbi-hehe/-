@@ -1618,6 +1618,7 @@ static void Element_Judgment_Left_Rings (void)
     if(Ring_HomeSide_Lost_Count(2U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
 
+    /* [V5.54] 这一条只给右环用: 左环真口在锁定瞬间 open 只有 6~9, 加了会把左环锁推迟到过了口。 */
     s_left_fail = (0 != s_rings) ? 0xFFU : fail;      /* 只做诊断，不参与判定 */
 
     if((0 != s_rings) || (0U != fail))
@@ -1650,6 +1651,9 @@ static void Element_Judgment_Right_Rings (void)
        < EREF_HOMESIDE_LOST_TH)                                              { fail |= 0x40U; }
     if(Ring_HomeSide_Lost_Count(1U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
+
+    /* [V5.54] 口要真的开了 */
+    if(track_open_rows < (uint16)EREF_LOCK_OPEN_MIN)                         { fail |= 0x01U; }
 
     s_right_fail = (0 != s_rings) ? 0xFFU : fail;     /* 只做诊断，不参与判定 */
 
