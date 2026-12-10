@@ -1321,7 +1321,7 @@ static void Ring_State_Update (void)
                且本侧开口已重新张开(丢线回到接近峰值), 才是前面那个入环口 -> 拐.
                没掠过近口就出现深拐点 = 锁定时车头已经贴着出环口, 不拐, 继续等前面那个口. */
             if((s_ring_state_frames >= 1U)
-               && ((valley_row > 68)
+               && ((valley_row > EREF_ENTRY_VALLEY_ROW)
                    || ((s_ring_prev_valley_row >= 0)
                        && ((s_ring_prev_valley_row - valley_row) > 6))))
             {
