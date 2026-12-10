@@ -176,6 +176,9 @@
 #define EREF_RING_CONFIRM_MAX_FRAMES  30U           /* 30 帧(0.6 s)还找不到谷底 -> 放弃这次锁定(多半是出环口/假入口) */
 #define EREF_RING_APPROACH_MAX_FRAMES 220U          /* [V5.19] APPROACH 超时 4.4 s(150->220): 现在要等“掠过近口后近口重开”,
                                                        base 14 慢速时 20:14 右环那次的 132 帧会变成 ~170 帧 */
+/* [V5.61] ENTRY 最短帧数: 入环偏置 ±100 至少要作用这么久。
+ * 2026-12-10 20:54 左环 ENTRY 只有 14 帧(0.28 s), 车没拐进去。 */
+#define EREF_RING_ENTRY_MIN_FRAMES    30U
 #define EREF_RING_ENTRY_MAX_FRAMES    2000U
 /* [V5.44] INSIDE 最短帧数: 过关口太快的"出环判据"一律不认。
  * 2026-12-10 11:53 右环 INSIDE 只有 25 / 42 帧(左环 107 / 229): 锁上了、也进了 ENTRY,

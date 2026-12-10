@@ -1359,7 +1359,7 @@ static void Ring_State_Update (void)
             s_ring_entry_corner_row = valley_row;
             s_ring_entry_corner_col = valley_col;
         }
-        if((s_ring_state_frames >= 14U) && (s_ring_entry_corner_row >= 0))
+        if((s_ring_state_frames >= (uint16)EREF_RING_ENTRY_MIN_FRAMES) && (s_ring_entry_corner_row >= 0))
         {
             if((valley_row >= 0) && (s_ring_prev_valley_row >= 0)
                && (((valley_row - s_ring_prev_valley_row) > 40)
