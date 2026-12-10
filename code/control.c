@@ -925,10 +925,21 @@ void control_vision_update (void)
                 /* [V5.33] 移植 13:07 那版(V5.24 环岛)的转向律:
                  *   ratio = Kd*dev + Kt*trend_lag + Kff*trend_lag  (无 D 项, trend 看后方)
                  * 环岛阶段偏置与出环帧数就是按这套标定的; la2 增益默认 1.0, 不改变结果. */
-                target_ratio = ((ctrl_dev_kp * ctrl_dev_f) * dev_gain +
-                                ctrl_trend_kp * ctrl_trend_lag_f +
-                                ctrl_trend_ff * (float)track_trend_lag +
-                                ctrl_curv_ff_term()) * ctrl_steer_sign;
+                /* [V5.48] trend 在环岛口能到 ±100 px 量级, 会把 ±100 的阶段偏置顶掉,
+                 * 所以窗口内先限幅到 ±CTRL_RING_TREND_CLAMP(25 px ≈ 35 milli)。 */
+                {
+                    float tlag = ctrl_trend_lag_f;
+                    float traw = (float)track_trend_lag;
+
+                    if(tlag >  (float)CTRL_RING_TREND_CLAMP) { tlag =  (float)CTRL_RING_TREND_CLAMP; }
+                    if(tlag < -(float)CTRL_RING_TREND_CLAMP) { tlag = -(float)CTRL_RING_TREND_CLAMP; }
+                    if(traw >  (float)CTRL_RING_TREND_CLAMP) { traw =  (float)CTRL_RING_TREND_CLAMP; }
+                    if(traw < -(float)CTRL_RING_TREND_CLAMP) { traw = -(float)CTRL_RING_TREND_CLAMP; }
+                    target_ratio = ((ctrl_dev_kp * ctrl_dev_f) * dev_gain +
+                                    ctrl_trend_kp * tlag +
+                                    ctrl_trend_ff * traw +
+                                    ctrl_curv_ff_term()) * ctrl_steer_sign;
+                }
             }
             else
 #endif

@@ -118,7 +118,10 @@
  * 直接加在 target_ratio 上(相当于 dev 60 px 的 P 项) -> 这就是"拐得那么狠".
  * 所以: 元素层照跑(速度/phase 遥测都在), 只把这个偏置挡在转向之外.
  * 那条线把入口判据收紧后再设 1; 要测真环岛也得先设 1. */
-#define CTRL_ELEMENT_BIAS_EN    (0)
+#define CTRL_ELEMENT_BIAS_EN    (1)   /* [V5.48] 0 -> 1: 这一位是"环岛识别了却不拐"的直接原因。
+                                       * 59f0683 在 ELEMENT_ENABLE 被关掉时顺手把偏置挡在转向之外,
+                                       * 之后一直没打开 -> 环岛阶段 bias(±100/±50) 从来没进过转向,
+                                       * 入环只剩 base 律(P+trend ≈ ±40), 车直着开出去。 */
 #define CTRL_LA2_GAIN_DEFAULT   (1.00f)   /* 2026-12-08 21:36 实测: 0.70 过不了弯 ——
                                           * la_src=2 的 |turn| 从 76 掉到 52, |dev| 从 33 涨到 40,
                                           * |dev|>40 占比 19% -> 35%. 差速量本来就与 base 无关
@@ -140,6 +143,9 @@
  * P 项自己给 186 milli, 再叠 EXIT2 的 +50 就冲到 292 milli(接近 0.30 满舵) -> 车飘。
  * 出环实际只需要 ~0.15, 封到 0.20 不影响拐出去。 */
 #define CTRL_RING_TURN_CAP      (0.20f)
+/* [V5.48] 环岛窗口内 trend 的限幅(px): 实测环岛口 trend_lag 到 -60~-120(≈-84~-168 milli),
+ * 会把 ±100 的阶段偏置抵掉大半。限到 ±25 px ≈ ±35 milli。 */
+#define CTRL_RING_TREND_CLAMP   (25)
 /* [V5.37] 环岛窗口刚结束、视野还是 LOST 时的宽限(ms)。
  * 2026-12-08 22:54 右环: RECOVERY 清窗口后画面仍是整片白(path=LOST)、元素不 active,
  * LOST 分支按"停车"处理 -> base 150->0、轮速 ->0, 车停在出口。
