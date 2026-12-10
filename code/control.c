@@ -911,24 +911,6 @@ void control_vision_update (void)
         dev_sample = 0;
     }
     ctrl_dev_rate_update(dev_sample, dt_ms);
-    /* [V5.53] 环岛窗口内 dev 帧间变化限到 ±CTRL_RING_DEV_STEP:
-     * 2019-12-10 19:33 #1 右环环内 dev 在 -56~+55 翻, 命令 -141~+282(σ=110)。 */
-    if(0 != ctrl_ring_window())
-    {
-        if(ctrl_ring_dev_valid)
-        {
-            int16 d = (int16)(dev_sample - ctrl_ring_dev);
-
-            if(d >  (int16)CTRL_RING_DEV_STEP) { dev_sample = (int16)(ctrl_ring_dev + CTRL_RING_DEV_STEP); }
-            if(d < -(int16)CTRL_RING_DEV_STEP) { dev_sample = (int16)(ctrl_ring_dev - CTRL_RING_DEV_STEP); }
-        }
-        ctrl_ring_dev       = dev_sample;
-        ctrl_ring_dev_valid = 1;
-    }
-    else
-    {
-        ctrl_ring_dev_valid = 0;
-    }
     /* 2026-12-08: 速率项自身再低通一次 (α=0.5, τ≈29 ms). 实测直道上 |D| 有 15.4 milli,
      * 和 |P| 14.6 一个量级, 里面基本都是速率估计的噪声; 低通一半, 相位代价约 0.2 rad @0.85 Hz.
      * 关掉 `4` 时也照样跟, 免得再打开时是一次阶跃. */
@@ -974,7 +956,6 @@ void control_vision_update (void)
                 {
                     float tlag = ctrl_trend_lag_f;
                     float traw = (float)track_trend_lag;
-                    int8   rdir = element_ref_ring_dir();
 
                     if(tlag >  (float)CTRL_RING_TREND_CLAMP) { tlag =  (float)CTRL_RING_TREND_CLAMP; }
                     if(tlag < -(float)CTRL_RING_TREND_CLAMP) { tlag = -(float)CTRL_RING_TREND_CLAMP; }
@@ -984,18 +965,6 @@ void control_vision_update (void)
                                     ctrl_trend_kp * tlag +
                                     ctrl_trend_ff * traw +
                                     ctrl_curv_ff_term()) * ctrl_steer_sign;
-#if CTRL_RING_ONE_WAY
-                    /* [V5.55] 环岛里基础律不许往反方向打(左环往右/右环往左)。
-                     * 2026-12-10 19:55 左环 INSIDE: dev 翻正 +50 -> 命令 +130 -> 车直着出去。 */
-                    if(rdir > 0)
-                    {
-                        if(target_ratio < 0.0f) { target_ratio = 0.0f; }
-                    }
-                    else if(rdir < 0)
-                    {
-                        if(target_ratio > 0.0f) { target_ratio = 0.0f; }
-                    }
-#endif
                 }
             }
             else
@@ -1132,18 +1101,8 @@ void control_vision_update (void)
             float scale = 1.0f - (1.0f - CTRL_WHITEOUT_MIN_SCALE) * progress;
             ctrl_base_f = (float)ctrl_base_cmd * scale;
             ctrl_ratio_raw_milli = ctrl_round_i16(ctrl_hold_ratio * scale * 1000.0f);
-            {
-                float tr = ctrl_hold_ratio * scale
-                    + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
-
-                /* [V5.53] 环岛窗口内也封顶: 白口基本都落 HOLD/LOST, 原来这两条不受封顶管,
-                 * 实测能打到 ±300(满舵)。 */
-                if(0 != ctrl_ring_window())
-                {
-                    tr = ctrl_clampf(tr, -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
-                }
-                ctrl_ratio_limited(tr, dt_ms);
-            }
+            ctrl_ratio_limited(ctrl_hold_ratio * scale
+                + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
             ctrl_plan_limit_reason = CTRL_LIMIT_WHITEOUT;
             break;
         }
@@ -1171,16 +1130,8 @@ void control_vision_update (void)
                 {
                     ctrl_element_hold_ratio = ctrl_turn_ratio;
                 }
-                {
-                    float tr = ctrl_element_hold_ratio
-                        + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign;
-
-                    if(0 != ctrl_ring_window())
-                    {
-                        tr = ctrl_clampf(tr, -CTRL_RING_TURN_CAP, CTRL_RING_TURN_CAP);
-                    }
-                    ctrl_ratio_limited(tr, dt_ms);
-                }
+                ctrl_ratio_limited(ctrl_element_hold_ratio
+                    + ((float)element_guidance.steer_bias / 1000.0f) * ctrl_steer_sign, dt_ms);
                 if(0 != element_guidance.active)
                 {
                     ctrl_base_f = (float)ctrl_base_cmd;  // 下面的元素块按 LOST 系数缩

@@ -61,10 +61,6 @@
 /* [V5.45] 右环单独放宽到 2: 2026-12-10 12:02 单独跑右环时 0 个窗口,
  * 帧上 csim 显示环口处 br=61(本侧整片丢) 但 jR<3 挡住了判据(90% 的帧都卡这一位)。
  * 我们这条赛道右环的内边线是光滑弧, 逐行跳变不到 3 次; 左环够, 所以左环一直正常。 */
-/* [V5.54] 锁定门槛: 开口行数要真的开起来。2026-12-10 19:49 右环 #4 在 open=7、本侧只丢 26
- * 的'半口'上被 6 帧确认放过 -> 提前进场, 一圈 4.9 s 就过完(正常是 10.7 s)。
- * 真环岛锁定点 open=22~38, 12-02 那批帧也是 open=35, 都不受影响。 */
-#define EREF_LOCK_OPEN_MIN      12U
 #define EREF_JUMP_MIN_COUNT_R   2
 #define EREF_JUMP_MIN_COUNT     3                   /* 参考 RING_JUMP_MIN_COUNT=3（次数不缩放） */
 /* [V5.46] 右环的对侧上限单独放到 3: 12:02 那批帧里右环判据能过, 但 bit3
@@ -108,15 +104,12 @@
 #define EREF_STEER_CONFIRM   (0)                 /* 2026-12-03 实车: 出环口也会被锁成假入口, CONFIRM/APPROACH 一律不给转向 */
 #define EREF_STEER_APPROACH  (0)
 #define EREF_STEER_ENTRY     (100)                /* 2026-12-03 实车: 140 拐得太紧(在圆心转) -> 降到 100 */
-/* [V5.56] 环内偏置按方向分开。INSIDE 段原来是 0(转向全交给基础线), 但左环环内
- * 基础线读出来是'直/往右'(19:55 实测 dev -1~+52、turn -2~+130), 车直着冲出去。
- * 右环靠 dev 就有 +104, 不用加。
- * 历史(别丢): 2026-12-08 曾把 INSIDE 设成 150(= 半个满舵), 实车是"拐进去后又一个超级大拐";
- * 之后 INSIDE 一直给 0。所以这次左环只给 40, 不要往 100 以上加。 */
-/* [V5.57] 识别到几次环岛之后就自动关掉环岛层(发 r 重置)。 */
-#define EREF_RING_USE_MAX    (2U)
-#define EREF_STEER_INSIDE_L  (40)
-#define EREF_STEER_INSIDE_R  (0)
+#define EREF_STEER_INSIDE    (0)                  /* [V5.23] 环内不再给偏置：150 是 0.15 转向比，而控制层上限 0.30，
+                                                     等于进环后一直按半个满舵走 -> 实车表现是"拐进去后又一个超级大拐"。
+                                                     2026-12-08 数据: INSIDE 期间 bl/br 只有 0~9 行没量到(两侧边线都看得见)，
+                                                     环内的弯普通循迹(中线 + 前瞻)本来就跟着走，不需要偏置；
+                                                     偏置反而把车压向岛内、外边界被图像边缘饱和 -> 出环角点判据也更难命中。
+                                                     2026-12-08 实车 R 行: INSIDE 全程 bias=150，持续 179~400 帧(3.6~8 s)。 */
 /* [V5.50] 出环偏置按方向分开: 右环旁边是白柜子, 拐小了直接锁上去; 左环原来偏大。 */
 #define EREF_STEER_EXIT1_L   (110)                /* 左环 EXIT1 */
 #define EREF_STEER_EXIT2_L   (70)                 /* 左环 EXIT2 */
@@ -125,10 +118,8 @@
 /* [V5.50] 认出出环点之后先沿当前路径再走几帧, 再开始加出环偏置。
  * 2026-12-10: 识别到出环点的瞬间车其实还在环内, 马上拐会拐早(右环就是拐早+撞柜子)。
  * 10 帧 = 0.2 s, base 15.3 下约 6 cm。 */
-/* [V5.52] 出环延迟按方向分开(用户: '右环再调调, 拐弯延时再给一点点') */
-#define EREF_EXIT1_DELAY_FRAMES_L (5U)    /* 左环 0.10 s ≈ 3 cm */
-#define EREF_EXIT1_DELAY_FRAMES_R (8U)    /* 右环 0.16 s ≈ 5 cm(旁边是白柜子, 宁愿晚拐) */
-#define EREF_EXIT1_DELAY_FRAMES   EREF_EXIT1_DELAY_FRAMES_L   /* 兼容旧引用 */
+#define EREF_EXIT1_DELAY_FRAMES (5U)     /* 2026-12-10: 8 -> 5 帧(0.1 s, base15.3 约 3 cm);
+                                          * EXIT1 最短 = 延迟 + 10 = 15 帧 */
 /* 运行时调偏置(串口 / 和 *): 不用重刷就能找值, 掉电恢复上面默认值。 */
 #define EREF_STEER_STEP      (20)
 #define EREF_ENTRY_CONFIRM_LOST 3                   /* 参考 5 行里 3 行丢线（帧内窗口，不缩放） */
@@ -222,8 +213,7 @@
 /* ================================ 对外接口 ================================ */
 void  element_ref_init(void);
 void  element_ref_process(void);                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
-void  element_ref_ring_force(int8 dir);
-void  element_ref_ring_use_reset(void);    /* [V5.57] 发 r 时清零环岛计数并解除锁死 */             /* V5.15 融合: V5.14 判到环岛时点火参考状态机 (+1 右 / -1 左) */                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
+void  element_ref_ring_force(int8 dir);             /* V5.15 融合: V5.14 判到环岛时点火参考状态机 (+1 右 / -1 左) */                    /* 插在 track_geom_scan() 之后、track_limit_slew() 之前 */
 
 uint8 element_ref_ring_active(void);                /* 1 = 圆环已锁定（含全部 8 态） */
 uint8 element_ref_ring_candidate(void);             /* V5.21: 初判预确认或已锁定；十字必须立即让位，不能等 CONFIRM */

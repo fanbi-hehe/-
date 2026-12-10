@@ -231,9 +231,6 @@ static uint8  s_ring_near_mouth_passed = 0U;        /* V5.19: 已经掠过近处那个出
 static uint8  s_dbg_home_lost = 0U;
 static uint8  s_dbg_peak      = 0U;
 static uint8  s_dbg_near      = 0U;
-/* [V5.57] 识别到 N 次环岛后自动关掉环岛层, 发 r 重置 */
-static uint8  s_ring_use      = 0U;
-static uint8  s_ring_lockout  = 0U;
 /* [V5.43] EXIT1/EXIT2 里"真实线回来了"的连续帧数: 白带消失 + 几何恢复 -> 立刻撤偏置 */
 static uint8  s_ring_exit_clean = 0U;
 static int    s_ring_entry_corner_row = -1;
@@ -258,8 +255,7 @@ static uint8 s_right_jump_count = 0U;
 static int16 s_st_confirm  = EREF_STEER_CONFIRM;
 static int16 s_st_approach = EREF_STEER_APPROACH;
 static int16 s_st_entry    = EREF_STEER_ENTRY;
-static int16 s_st_inside_l = EREF_STEER_INSIDE_L;   /* [V5.56] 左环环内偏置 */
-static int16 s_st_inside_r = EREF_STEER_INSIDE_R;   /* [V5.56] 右环环内偏置 */
+static int16 s_st_inside   = EREF_STEER_INSIDE;
 static int16 s_st_exit1_l  = EREF_STEER_EXIT1_L;   /* [V5.50] 左环出环偏置 */
 static int16 s_st_exit2_l  = EREF_STEER_EXIT2_L;
 static int16 s_st_exit1_r  = EREF_STEER_EXIT1_R;   /* [V5.50] 右环出环偏置 */
@@ -273,24 +269,6 @@ static uint8 s_left_fail = 0U;                     /* 左环入口判据失败位图(诊断)
 static uint8 s_right_fail = 0U;                    /* 右环入口判据失败位图(诊断) */
 
 /* 参考 Ring_Set_State()（Camera.c:666-708） */
-/* [V5.57] 锁上一次环岛就记一次; 到 EREF_RING_USE_MAX 次后锁死环岛层。 */
-static void Ring_Note_Use (void)
-{
-    if(s_ring_use < 255U) { s_ring_use ++; }
-    /* [V5.57] 到 EREF_RING_USE_MAX 次: 只提示, 不打断当前这个环;
-     * 从下一次判据开始就拒绝新的锁定(见两个 Element_Judgment_* 的入口闸门)。 */
-    if(s_ring_use == (uint8)EREF_RING_USE_MAX)
-    {
-        printf("RLO,%lu,%u\r\n", (unsigned long)system_tick_ms, (unsigned)s_ring_use);
-    }
-}
-
-void element_ref_ring_use_reset (void)
-{
-    s_ring_use     = 0U;
-    s_ring_lockout = 0U;
-}
-
 static void Ring_Set_State (uint8 state)
 {
 #if EREF_LOG_ENABLE
@@ -1507,18 +1485,14 @@ static void Ring_State_Update (void)
             s_ring_exit_clean = 0U;
         }
         if((s_ring_exit_clean >= EREF_EXIT_CLEAN_FRAMES) &&
-           (s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
-                                                           : EREF_EXIT1_DELAY_FRAMES_L)
-                                            + EREF_RING_EXIT1_MIN_FRAMES)))
+           (s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES)))
         {
             Ring_Set_State(EREF_RING_RECOVERY);
             break;
         }
 
         /* V5.22: 再加最小帧数，保证 +100 段真的有时间作用到车上 */
-        if((s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
-                                                           : EREF_EXIT1_DELAY_FRAMES_L)
-                                            + EREF_RING_EXIT1_MIN_FRAMES))
+        if((s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES))
            && (s_ring_feature_count >= 1U)
            && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
@@ -1629,12 +1603,6 @@ static void Element_Judgment_Left_Rings (void)
 {
     uint8 fail = 0U;
 
-    if((0U != s_ring_lockout) || (s_ring_use >= (uint8)EREF_RING_USE_MAX))
-    {
-        s_left_ok_frames = 0U;      /* [V5.57] 已经做过 EREF_RING_USE_MAX 个环, 不再锁 */
-        return;
-    }
-
     if(s_miss_right > 60)                                                    { fail |= 0x01U; }
     if(s_off_line > 60)                                                      { fail |= 0x02U; }
     if(s_left_jump_count < EREF_JUMP_MIN_COUNT)                              { fail |= 0x04U; }
@@ -1646,7 +1614,6 @@ static void Element_Judgment_Left_Rings (void)
     if(Ring_HomeSide_Lost_Count(2U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
 
-    /* [V5.54] 这一条只给右环用: 左环真口在锁定瞬间 open 只有 6~9, 加了会把左环锁推迟到过了口。 */
     s_left_fail = (0 != s_rings) ? 0xFFU : fail;      /* 只做诊断，不参与判定 */
 
     if((0 != s_rings) || (0U != fail))
@@ -1660,7 +1627,6 @@ static void Element_Judgment_Left_Rings (void)
     {
         s_left_ok_frames = 0U;
         s_rings = 1;
-        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1669,12 +1635,6 @@ static void Element_Judgment_Left_Rings (void)
 static void Element_Judgment_Right_Rings (void)
 {
     uint8 fail = 0U;
-
-    if((0U != s_ring_lockout) || (s_ring_use >= (uint8)EREF_RING_USE_MAX))
-    {
-        s_right_ok_frames = 0U;     /* [V5.57] */
-        return;
-    }
 
     if(s_miss_left > 30)                                                     { fail |= 0x01U; }
     if(s_off_line > 32)                                                      { fail |= 0x02U; }
@@ -1686,9 +1646,6 @@ static void Element_Judgment_Right_Rings (void)
        < EREF_HOMESIDE_LOST_TH)                                              { fail |= 0x40U; }
     if(Ring_HomeSide_Lost_Count(1U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
-
-    /* [V5.54] 口要真的开了 */
-    if(track_open_rows < (uint16)EREF_LOCK_OPEN_MIN)                         { fail |= 0x01U; }
 
     s_right_fail = (0 != s_rings) ? 0xFFU : fail;     /* 只做诊断，不参与判定 */
 
@@ -1702,7 +1659,6 @@ static void Element_Judgment_Right_Rings (void)
     {
         s_right_ok_frames = 0U;
         s_rings = 2;
-        Ring_Note_Use();                    /* [V5.57] */
         Ring_Set_State(EREF_RING_CONFIRM);
     }
 }
@@ -1829,7 +1785,7 @@ void element_ref_process (void)
     {
         s_log_boot = 1U;
         printf("RVER,%s,%s,%s,%d,%d,%d\r\n", EREF_VERSION_STR, __DATE__, __TIME__,
-               (int)EREF_STEER_INSIDE_L, (int)EREF_RING_INSIDE_MAX_FRAMES,
+               (int)EREF_STEER_INSIDE, (int)EREF_RING_INSIDE_MAX_FRAMES,
                (int)EREF_RING_EXIT1_MIN_FRAMES);
     }
 #endif
@@ -1935,14 +1891,10 @@ int16 element_ref_steer_bias (void)
     case EREF_RING_CONFIRM:  return (int16)(d * s_st_confirm);
     case EREF_RING_APPROACH: return (int16)(d * s_st_approach);
     case EREF_RING_ENTRY:    return (int16)(d * s_st_entry);
-    case EREF_RING_INSIDE:   return (int16)(d * ((2 == s_rings) ? s_st_inside_r : s_st_inside_l));
+    case EREF_RING_INSIDE:   return (int16)(d * s_st_inside);
     case EREF_RING_EXIT1:
-        /* [V5.50/52] 先沿原路径再走几帧, 再开始加出环偏置; 右环的延迟更长 */
-        if(s_ring_state_frames < (uint16)((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
-                                                         : EREF_EXIT1_DELAY_FRAMES_L))
-        {
-            return 0;
-        }
+        /* [V5.50] 先沿原路径再走 EREF_EXIT1_DELAY_FRAMES 帧, 再开始加出环偏置 */
+        if(s_ring_state_frames < (uint16)EREF_EXIT1_DELAY_FRAMES) { return 0; }
         return (int16)(d * ((2 == s_rings) ? s_st_exit1_r : s_st_exit1_l));
     case EREF_RING_EXIT2:    return (int16)(d * ((2 == s_rings) ? s_st_exit2_r : s_st_exit2_l));
     default:                 return 0;
@@ -1960,8 +1912,7 @@ void element_ref_steer_adjust (int16 delta)
     s_st_confirm  = eref_steer_clamp((int16)(s_st_confirm  + delta));
     s_st_approach = eref_steer_clamp((int16)(s_st_approach + delta));
     s_st_entry    = eref_steer_clamp((int16)(s_st_entry    + delta));
-    s_st_inside_l = eref_steer_clamp((int16)(s_st_inside_l + delta));
-    s_st_inside_r = eref_steer_clamp((int16)(s_st_inside_r + delta));
+    s_st_inside   = eref_steer_clamp((int16)(s_st_inside   + delta));
     s_st_exit1_l  = eref_steer_clamp((int16)(s_st_exit1_l  + delta));
     s_st_exit2_l  = eref_steer_clamp((int16)(s_st_exit2_l  + delta));
     s_st_exit1_r  = eref_steer_clamp((int16)(s_st_exit1_r  + delta));
@@ -1975,7 +1926,7 @@ int16 element_ref_steer_get (uint8 idx)
     case 0: return s_st_confirm;
     case 1: return s_st_approach;
     case 2: return s_st_entry;
-    case 3: return (int16)((2 == s_rings) ? s_st_inside_r : s_st_inside_l);
+    case 3: return s_st_inside;
     case 4: return (int16)((2 == s_rings) ? s_st_exit1_r : s_st_exit1_l);
     case 5: return (int16)((2 == s_rings) ? s_st_exit2_r : s_st_exit2_l);
     default: return 0;
@@ -1997,12 +1948,10 @@ void element_ref_ring_force (int8 dir)
     if(dir > 0)
     {
         s_rings = 2;
-        Ring_Note_Use();                    /* [V5.57] */
     }
     else if(dir < 0)
     {
         s_rings = 1;
-        Ring_Note_Use();                    /* [V5.57] */
     }
     else
     {
