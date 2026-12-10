@@ -41,3 +41,7 @@ data/20261203_v1626/
 data/*.pgm
 # 归档转码中间文件
 archive/videos/_list.txt
+
+# 归档里的可烧固件要保留（上面的 *.elf/*.hex 构建产物规则不适用于 archive/）
+!archive/versions/**/*.elf
+!archive/versions/**/*.hex
