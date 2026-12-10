@@ -1636,8 +1636,8 @@ static void Element_Judgment_Right_Rings (void)
 
     if(s_miss_left > 30)                                                     { fail |= 0x01U; }
     if(s_off_line > 32)                                                      { fail |= 0x02U; }
-    if(s_right_jump_count < EREF_JUMP_MIN_COUNT)                             { fail |= 0x04U; }
-    if((s_left_jump_count + s_left_jump_other_lost) > EREF_JUMP_OTHER_MAX)   { fail |= 0x08U; }
+    if(s_right_jump_count < EREF_JUMP_MIN_COUNT_R)                           { fail |= 0x04U; }   /* [V5.45] 3 -> 2 */
+    if((s_left_jump_count + s_left_jump_other_lost) > EREF_JUMP_OTHER_MAX_R) { fail |= 0x08U; }   /* [V5.46] 1 -> 3 */
     if(0 != Ring_OtherSide_Too_Much_Edge(2U))                                { fail |= 0x10U; }
     if(0U != s_ring_exit_cooldown)                                           { fail |= 0x20U; }
     if(Ring_HomeSide_Lost_Count(2U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)

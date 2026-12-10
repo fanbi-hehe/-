@@ -58,7 +58,14 @@
 #define EREF_HOMESIDE_MIN_ROW   20                  /* 参考 10 -> 20 */
 #define EREF_HOMESIDE_MAX_ROW   70                  /* 参考 35 -> 70 */
 #define EREF_HOMESIDE_LOST_TH   16                  /* 参考 8 行 -> 16 行 */
+/* [V5.45] 右环单独放宽到 2: 2026-12-10 12:02 单独跑右环时 0 个窗口,
+ * 帧上 csim 显示环口处 br=61(本侧整片丢) 但 jR<3 挡住了判据(90% 的帧都卡这一位)。
+ * 我们这条赛道右环的内边线是光滑弧, 逐行跳变不到 3 次; 左环够, 所以左环一直正常。 */
+#define EREF_JUMP_MIN_COUNT_R   2
 #define EREF_JUMP_MIN_COUNT     3                   /* 参考 RING_JUMP_MIN_COUNT=3（次数不缩放） */
+/* [V5.46] 右环的对侧上限单独放到 3: 12:02 那批帧里右环判据能过, 但 bit3
+ * (对侧跳变 + 对侧丢线 > 1) 每两三帧打断一次, 凑不到连续 10 帧, 于是整趟 0 个窗口。 */
+#define EREF_JUMP_OTHER_MAX_R   3
 #define EREF_JUMP_OTHER_MAX     1                   /* 参考 RING_JUMP_OTHER_MAX=1（次数不缩放） */
 #define EREF_OTHER_EDGE_MARGIN  6                   /* 参考 margin=3 px -> 6 px */
 #define EREF_OTHER_EDGE_ROWS    6                   /* 参考 ">3 行" -> ">6 行" */
