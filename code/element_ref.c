@@ -255,7 +255,8 @@ static uint8 s_right_jump_count = 0U;
 static int16 s_st_confirm  = EREF_STEER_CONFIRM;
 static int16 s_st_approach = EREF_STEER_APPROACH;
 static int16 s_st_entry    = EREF_STEER_ENTRY;
-static int16 s_st_inside   = EREF_STEER_INSIDE;
+static int16 s_st_inside_l = EREF_STEER_INSIDE_L;   /* [V5.56] 左环环内偏置 */
+static int16 s_st_inside_r = EREF_STEER_INSIDE_R;   /* [V5.56] 右环环内偏置 */
 static int16 s_st_exit1_l  = EREF_STEER_EXIT1_L;   /* [V5.50] 左环出环偏置 */
 static int16 s_st_exit2_l  = EREF_STEER_EXIT2_L;
 static int16 s_st_exit1_r  = EREF_STEER_EXIT1_R;   /* [V5.50] 右环出环偏置 */
@@ -1793,7 +1794,7 @@ void element_ref_process (void)
     {
         s_log_boot = 1U;
         printf("RVER,%s,%s,%s,%d,%d,%d\r\n", EREF_VERSION_STR, __DATE__, __TIME__,
-               (int)EREF_STEER_INSIDE, (int)EREF_RING_INSIDE_MAX_FRAMES,
+               (int)EREF_STEER_INSIDE_L, (int)EREF_RING_INSIDE_MAX_FRAMES,
                (int)EREF_RING_EXIT1_MIN_FRAMES);
     }
 #endif
@@ -1899,7 +1900,7 @@ int16 element_ref_steer_bias (void)
     case EREF_RING_CONFIRM:  return (int16)(d * s_st_confirm);
     case EREF_RING_APPROACH: return (int16)(d * s_st_approach);
     case EREF_RING_ENTRY:    return (int16)(d * s_st_entry);
-    case EREF_RING_INSIDE:   return (int16)(d * s_st_inside);
+    case EREF_RING_INSIDE:   return (int16)(d * ((2 == s_rings) ? s_st_inside_r : s_st_inside_l));
     case EREF_RING_EXIT1:
         /* [V5.50/52] 先沿原路径再走几帧, 再开始加出环偏置; 右环的延迟更长 */
         if(s_ring_state_frames < (uint16)((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
@@ -1924,7 +1925,8 @@ void element_ref_steer_adjust (int16 delta)
     s_st_confirm  = eref_steer_clamp((int16)(s_st_confirm  + delta));
     s_st_approach = eref_steer_clamp((int16)(s_st_approach + delta));
     s_st_entry    = eref_steer_clamp((int16)(s_st_entry    + delta));
-    s_st_inside   = eref_steer_clamp((int16)(s_st_inside   + delta));
+    s_st_inside_l = eref_steer_clamp((int16)(s_st_inside_l + delta));
+    s_st_inside_r = eref_steer_clamp((int16)(s_st_inside_r + delta));
     s_st_exit1_l  = eref_steer_clamp((int16)(s_st_exit1_l  + delta));
     s_st_exit2_l  = eref_steer_clamp((int16)(s_st_exit2_l  + delta));
     s_st_exit1_r  = eref_steer_clamp((int16)(s_st_exit1_r  + delta));
@@ -1938,7 +1940,7 @@ int16 element_ref_steer_get (uint8 idx)
     case 0: return s_st_confirm;
     case 1: return s_st_approach;
     case 2: return s_st_entry;
-    case 3: return s_st_inside;
+    case 3: return (int16)((2 == s_rings) ? s_st_inside_r : s_st_inside_l);
     case 4: return (int16)((2 == s_rings) ? s_st_exit1_r : s_st_exit1_l);
     case 5: return (int16)((2 == s_rings) ? s_st_exit2_r : s_st_exit2_l);
     default: return 0;
