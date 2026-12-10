@@ -191,6 +191,19 @@ static int Ring_Get_Fill_Offset (uint8 ring_state)
 }
 
 /* 补中线时写"补线"标记：不冒充实测。 */
+/* [V5.39] 补线写完之后统一标"来源"。
+   原来一律标 TRACK_MID_SINGLE_ESTIMATED，但 track.c 的 track_mid_observed() 要求
+   (TRACK_MID_ELEMENT) 或 (track_edge_valid && 实测/单边估计)；
+   环岛整幅白时 track_edge_valid=0，于是补了线控制层也读不到 -> la_src=0、dev=0、
+   P 项失效（2026-12-10 11:02 左环 ENTRY: dev 恒 0，turn 只剩 bias+trend，车没拐进去）。 */
+static void eref_mark_mid_src (uint8 row)
+{
+    track_mid_src[row] = (uint8)((0 != track_edge_valid[row]) ?
+                                 (uint8)TRACK_MID_SINGLE_ESTIMATED :
+                                 (uint8)TRACK_MID_ELEMENT);
+    track_mid_filled[row] = 1;
+}
+
 static void eref_write_mid (int row, int x)
 {
     if((row < 0) || (row >= EREF_H))
@@ -200,8 +213,7 @@ static void eref_write_mid (int row, int x)
     if(x < 0)   { x = 0; }
     if(x > 187) { x = 187; }
     track_mid_fixed[row] = (uint8)x;
-    track_mid_src[row]   = TRACK_MID_SINGLE_ESTIMATED;
-    track_mid_filled[row] = 1;
+    eref_mark_mid_src((uint8)row);
 }
 
 /* ======================================== 圆环：状态变量与基元 ======================================== */
@@ -965,8 +977,7 @@ static void Ring_Rebuild_Recovery_Border (uint8 direction)
             }
         }
         track_mid_fixed[row] = (uint8)((EREF_LEFT(row) + EREF_RIGHT(row)) / 2);
-        track_mid_src[row] = TRACK_MID_SINGLE_ESTIMATED;
-        track_mid_filled[row] = 1;
+        eref_mark_mid_src((uint8)row);
     }
 }
 
@@ -1081,8 +1092,7 @@ static void Ring_Rebuild_Fill (uint8 direction)
                     }
                 }
                 track_mid_fixed[row] = (uint8)((EREF_LEFT(row) + EREF_RIGHT(row)) / 2);
-                track_mid_src[row] = TRACK_MID_SINGLE_ESTIMATED;
-                track_mid_filled[row] = 1;
+                eref_mark_mid_src((uint8)row);
             }
         }
         else
@@ -1636,14 +1646,16 @@ static void eref_scan_element (void)
 
 static void eref_element_handle (void)
 {
-    /* [V5.34] 补线从 ENTRY 起才生效（原来 CONFIRM/APPROACH 也在重画中线）。
-       2026-12-08 22:24 那次 3 个假锁定都死在 APPROACH，却已经按环岛逻辑改写了 5 s 的中线,
-       基础循迹跟着一条"想象中的环岛中线"走 —— 这是"每个弯道都怪"的主因, 比降速更严重。
-       状态机照常跑、照样能自然 abort；真环岛的接近段用回基础循迹自己的线。 */
+    /* [V5.38] 补线恢复成"只要锁定就写"（= 13:07 那版）。
+       V5.34 曾经把它推迟到 ENTRY 起，用来消掉假锁定期间按"想象中的环岛中线"走的问题；
+       但副作用更大: ENTRY 那 0.2 s 里基础律拿到的还是原始环口几何, 老定义 trend 到 ±110 px
+       (≈±160 milli), 把入环偏置 ±100 顶掉 —— 2026-12-10 10:52 左环"识别了没进去"就是这个:
+       ENTRY 偏置 -100, 实测 turn 只有 -15; INSIDE 偏置 0, turn ≈ +10/-15。
+       用户判断: S 弯几乎没有误判, 假锁定的代价可以接受, 先把"进得去"拿回来。 */
     if(1 == s_rings)
     {
         Ring_State_Update();
-        if((1 == s_rings) && ((uint8)s_ring_phase >= (uint8)EREF_RING_ENTRY))
+        if(1 == s_rings)
         {
             Ring_Rebuild_Fill(1U);
         }
@@ -1651,7 +1663,7 @@ static void eref_element_handle (void)
     else if(2 == s_rings)
     {
         Ring_State_Update();
-        if((2 == s_rings) && ((uint8)s_ring_phase >= (uint8)EREF_RING_ENTRY))
+        if(2 == s_rings)
         {
             Ring_Rebuild_Fill(2U);
         }
