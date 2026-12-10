@@ -61,6 +61,10 @@
 /* [V5.45] 右环单独放宽到 2: 2026-12-10 12:02 单独跑右环时 0 个窗口,
  * 帧上 csim 显示环口处 br=61(本侧整片丢) 但 jR<3 挡住了判据(90% 的帧都卡这一位)。
  * 我们这条赛道右环的内边线是光滑弧, 逐行跳变不到 3 次; 左环够, 所以左环一直正常。 */
+/* [V5.54] 锁定门槛: 开口行数要真的开起来。2026-12-10 19:49 右环 #4 在 open=7、本侧只丢 26
+ * 的'半口'上被 6 帧确认放过 -> 提前进场, 一圈 4.9 s 就过完(正常是 10.7 s)。
+ * 真环岛锁定点 open=22~38, 12-02 那批帧也是 open=35, 都不受影响。 */
+#define EREF_LOCK_OPEN_MIN      12U
 #define EREF_JUMP_MIN_COUNT_R   2
 #define EREF_JUMP_MIN_COUNT     3                   /* 参考 RING_JUMP_MIN_COUNT=3（次数不缩放） */
 /* [V5.46] 右环的对侧上限单独放到 3: 12:02 那批帧里右环判据能过, 但 bit3
@@ -118,8 +122,10 @@
 /* [V5.50] 认出出环点之后先沿当前路径再走几帧, 再开始加出环偏置。
  * 2026-12-10: 识别到出环点的瞬间车其实还在环内, 马上拐会拐早(右环就是拐早+撞柜子)。
  * 10 帧 = 0.2 s, base 15.3 下约 6 cm。 */
-#define EREF_EXIT1_DELAY_FRAMES (5U)     /* 2026-12-10: 8 -> 5 帧(0.1 s, base15.3 约 3 cm);
-                                          * EXIT1 最短 = 延迟 + 10 = 15 帧 */
+/* [V5.52] 出环延迟按方向分开(用户: '右环再调调, 拐弯延时再给一点点') */
+#define EREF_EXIT1_DELAY_FRAMES_L (5U)    /* 左环 0.10 s ≈ 3 cm */
+#define EREF_EXIT1_DELAY_FRAMES_R (8U)    /* 右环 0.16 s ≈ 5 cm(旁边是白柜子, 宁愿晚拐) */
+#define EREF_EXIT1_DELAY_FRAMES   EREF_EXIT1_DELAY_FRAMES_L   /* 兼容旧引用 */
 /* 运行时调偏置(串口 / 和 *): 不用重刷就能找值, 掉电恢复上面默认值。 */
 #define EREF_STEER_STEP      (20)
 #define EREF_ENTRY_CONFIRM_LOST 3                   /* 参考 5 行里 3 行丢线（帧内窗口，不缩放） */

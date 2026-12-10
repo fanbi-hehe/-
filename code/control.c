@@ -939,6 +939,16 @@ void control_vision_update (void)
                                     ctrl_trend_kp * tlag +
                                     ctrl_trend_ff * traw +
                                     ctrl_curv_ff_term()) * ctrl_steer_sign;
+#if CTRL_RING_ONE_WAY
+                    /* [V5.55] 环岛里基础律不许往反方向打(左环往右/右环往左)。
+                     * 2026-12-10 19:55 左环 INSIDE: dev 翻正 +50 -> 命令 +130 -> 车直着出去。 */
+                    {
+                        int8 rdir = element_ref_ring_dir();
+
+                        if((rdir > 0) && (target_ratio < 0.0f)) { target_ratio = 0.0f; }
+                        if((rdir < 0) && (target_ratio > 0.0f)) { target_ratio = 0.0f; }
+                    }
+#endif
                 }
             }
             else

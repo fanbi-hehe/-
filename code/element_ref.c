@@ -1485,14 +1485,18 @@ static void Ring_State_Update (void)
             s_ring_exit_clean = 0U;
         }
         if((s_ring_exit_clean >= EREF_EXIT_CLEAN_FRAMES) &&
-           (s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES)))
+           (s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                           : EREF_EXIT1_DELAY_FRAMES_L)
+                                            + EREF_RING_EXIT1_MIN_FRAMES)))
         {
             Ring_Set_State(EREF_RING_RECOVERY);
             break;
         }
 
         /* V5.22: 再加最小帧数，保证 +100 段真的有时间作用到车上 */
-        if((s_ring_state_frames >= (uint16)(EREF_EXIT1_DELAY_FRAMES + EREF_RING_EXIT1_MIN_FRAMES))
+        if((s_ring_state_frames >= (uint16)(((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                           : EREF_EXIT1_DELAY_FRAMES_L)
+                                            + EREF_RING_EXIT1_MIN_FRAMES))
            && (s_ring_feature_count >= 1U)
            && (s_ring_exit1_corner2_row >= 0)
            && (s_ring_exit2_miss_frames <= EREF_EXIT_POINT_HOLD))
@@ -1614,6 +1618,9 @@ static void Element_Judgment_Left_Rings (void)
     if(Ring_HomeSide_Lost_Count(2U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
 
+    /* [V5.54] 口要真的开了 */
+    if(track_open_rows < (uint16)EREF_LOCK_OPEN_MIN)                         { fail |= 0x01U; }
+
     s_left_fail = (0 != s_rings) ? 0xFFU : fail;      /* 只做诊断，不参与判定 */
 
     if((0 != s_rings) || (0U != fail))
@@ -1646,6 +1653,9 @@ static void Element_Judgment_Right_Rings (void)
        < EREF_HOMESIDE_LOST_TH)                                              { fail |= 0x40U; }
     if(Ring_HomeSide_Lost_Count(1U, EREF_HOMESIDE_MIN_ROW, EREF_HOMESIDE_MAX_ROW)
        > EREF_ENTRY_OTHER_LOST_MAX)                                          { fail |= 0x80U; }
+
+    /* [V5.54] 口要真的开了 */
+    if(track_open_rows < (uint16)EREF_LOCK_OPEN_MIN)                         { fail |= 0x01U; }
 
     s_right_fail = (0 != s_rings) ? 0xFFU : fail;     /* 只做诊断，不参与判定 */
 
@@ -1893,8 +1903,12 @@ int16 element_ref_steer_bias (void)
     case EREF_RING_ENTRY:    return (int16)(d * s_st_entry);
     case EREF_RING_INSIDE:   return (int16)(d * s_st_inside);
     case EREF_RING_EXIT1:
-        /* [V5.50] 先沿原路径再走 EREF_EXIT1_DELAY_FRAMES 帧, 再开始加出环偏置 */
-        if(s_ring_state_frames < (uint16)EREF_EXIT1_DELAY_FRAMES) { return 0; }
+        /* [V5.50/52] 先沿原路径再走几帧, 再开始加出环偏置; 右环的延迟更长 */
+        if(s_ring_state_frames < (uint16)((2 == s_rings) ? EREF_EXIT1_DELAY_FRAMES_R
+                                                         : EREF_EXIT1_DELAY_FRAMES_L))
+        {
+            return 0;
+        }
         return (int16)(d * ((2 == s_rings) ? s_st_exit1_r : s_st_exit1_l));
     case EREF_RING_EXIT2:    return (int16)(d * ((2 == s_rings) ? s_st_exit2_r : s_st_exit2_l));
     default:                 return 0;

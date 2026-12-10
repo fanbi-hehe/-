@@ -149,6 +149,7 @@
 /* [V5.48] 环岛窗口内 trend 的限幅(px): 实测环岛口 trend_lag 到 -60~-120(≈-84~-168 milli),
  * 会把 ±100 的阶段偏置抵掉大半。限到 ±25 px ≈ ±35 milli。 */
 #define CTRL_RING_TREND_CLAMP   (25)
+#define CTRL_RING_ONE_WAY       (1)    /* [V5.55] 环岛里基础律不许往反方向打 */
 /* [V5.37] 环岛窗口刚结束、视野还是 LOST 时的宽限(ms)。
  * 2026-12-08 22:54 右环: RECOVERY 清窗口后画面仍是整片白(path=LOST)、元素不 active,
  * LOST 分支按"停车"处理 -> base 150->0、轮速 ->0, 车停在出口。
