@@ -180,7 +180,13 @@
 /* [V5.44] INSIDE 最短帧数: 过关口太快的"出环判据"一律不认。
  * 2026-12-10 11:53 右环 INSIDE 只有 25 / 42 帧(左环 107 / 229): 锁上了、也进了 ENTRY,
  * 但半秒就被 Ring_Find_Exit1_Corners / RXM 判成出环口, 车只"点了一下头". */
-#define EREF_RING_INSIDE_MIN_FRAMES   70U
+/* [V5.59] INSIDE 最短帧数按方向分开。2026-12-10 20:42 那趟:
+ *   右环 INSIDE 295~384 帧(5.9~7.7 s) 正常;
+ *   左环只有 81~207 帧(1.6~4.1 s), 而且整趟没有一条 RXM —— 是角点判据在 70 帧闸门
+ *   一开就命中, 车提前出环。 */
+#define EREF_RING_INSIDE_MIN_FRAMES_L 180U
+#define EREF_RING_INSIDE_MIN_FRAMES_R  70U
+#define EREF_RING_INSIDE_MIN_FRAMES   EREF_RING_INSIDE_MIN_FRAMES_L   /* 兼容旧引用 */
 #define EREF_RING_INSIDE_MAX_FRAMES   400U            /* [V5.22] 原来是 2000(等于没有兜底)。
                                                        2026-12-07/08 实车: 出环角点一帧没命中就一直绕岛
                                                        (左环 INSIDE 1453 帧 / 右环 1394 帧 = 29 s 还在转)。
